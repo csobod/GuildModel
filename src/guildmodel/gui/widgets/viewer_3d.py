@@ -187,6 +187,9 @@ class Viewer3D(QWidget):
         self._turn_speed.setValue(TURNTABLE_DEFAULT_DEG_S)
         self._turn_speed.setFixedWidth(58)
         self._turn_speed.setFixedHeight(18)
+        # A view control: its wheel changes nothing in the project, so the
+        # wheel guard leaves it alone (gui/wheel_guard).
+        self._turn_speed.setProperty("wheelFree", True)
         self._turn_speed.valueChanged.connect(self._on_turn_speed)
         tb.addWidget(self._turn_speed)
         self._apply_turntable_icon()
@@ -385,6 +388,7 @@ class Viewer3D(QWidget):
         self._scrub = QSlider(Qt.Orientation.Horizontal)
         self._scrub.setToolTip("Scrub the cut to any op boundary")
         self._scrub.setMinimumWidth(120)
+        self._scrub.setProperty("wheelFree", True)    # as the turntable's speed
         self._scrub.valueChanged.connect(self._on_scrub)
         self._step_label = QLabel(""); self._step_label.setObjectName("hintLabel")
         self._step_label.setMinimumWidth(96)

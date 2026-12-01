@@ -14,7 +14,7 @@ carries anything on its face, the anterior first in a two-sided job.
 
 ## Status
 
-**v2.3.1.** GuildModel builds the castle relief and the GRBL or UCCNC
+**v2.3.2.** GuildModel builds the castle relief and the GRBL or UCCNC
 programs for a frame front, its temples and per-lens base-curve forming blocks; cuts a front
 or a temple on both faces when it needs it; nests the parts on the worktable;
 and simulates every cut on a solid model of the stock. With it come a maker's
@@ -24,6 +24,23 @@ wall, off by default), a Forming view that shows and exports the front as it
 will be after the press and the bench, the press dies that form it, and a
 Draft view that assembles the formed frame with its temples and writes the
 dimensioned blueprint.
+
+> **New in v2.3.2 — the blueprint, laid out.** The views are centered on the
+> page and spaced evenly, and with the hinge detail and the notes off, legal
+> paper holds them at 1:1. The titles are larger, flush left and read TOP,
+> FRONT and SIDE. Sheet 2 adds a light dotted outline of the frame before
+> forming, the guide for temple marriage. The text, the labels and the
+> warnings each have their own color, and the paper can be transparent for
+> colored stock or white toner. **The same on Windows, macOS and Linux:**
+> on Windows 11 a number ran under its arrows and on a Mac it was cut off
+> beside them; the arrows are GuildModel's own now, the same as GuildDraw's,
+> and all three platforms share one style, one palette, one text size and
+> one typeface, Noto Sans, which ships with the program.
+> **The mouse wheel scrolls and changes no value it passes over;** click a
+> field and a blue outline shows the wheel is its own, and Preferences can
+> put a delay between the two. **Help ▸ Check for a Newer Version…** opens
+> guild.vision/software, and a copy 45 days old says so; GuildModel asks no
+> server. The full notes are in `CHANGELOG.md`.
 
 > **New in v2.3.1 — STEPCRAFT on UCCNC, and the worktable sorted.** Pick
 > **STEPCRAFT (UCCNC, tool changer)** in the Machine list and every program

@@ -7,17 +7,19 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFontDatabase
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QCompleter,
-                               QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
-                               QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox,
+                               QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+                               QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from guildmodel.core.project.schema import (BARREL_COUNTS, BLUEPRINT_COLOR_PRESETS,
                                             HINGE_KIND_LABELS, PAPER_SIZES,
                                             SCREW_THREADS, STANDARD_SCALES,
                                             BlueprintSettings, DraftHinge, HingeKind,
-                                            ToleranceRow, hex_color)
+                                            ToleranceRow, hex_color, lettering_colors)
 
-_SCALE_LABELS = {2.0: "2:1", 1.0: "1:1", 2.0 / 3.0: "1:1.5", 0.5: "1:2", 0.4: "1:2.5", 0.2: "1:5"}
+_SCALE_LABELS = {2.0: "2:1", 1.0: "1:1", 0.8: "1:1.25", 2.0 / 3.0: "1:1.5", 0.5: "1:2",
+                 0.4: "1:2.5", 0.2: "1:5"}
 _DEFAULT_FONT_LABEL = "Default (Helvetica)"
 
 
@@ -73,8 +75,9 @@ class BlueprintSettingsWidget(QWidget):
         self.paper = QComboBox()
         for key, (label, _w, _h) in PAPER_SIZES.items():
             self.paper.addItem(label, key)
-        self.paper.setToolTip("A3 and tabloid hold the three views at 1:1; letter and A4 "
-                              "at 1:2 (A4 sometimes 1:1.5).")
+        self.paper.setToolTip("Legal holds the three views at 1:1 with the hinge detail and "
+                              "the notes off; A3 and tabloid with them on. Letter and A4 hold "
+                              "the views at 1:1.5 (with the notes on, sometimes 1:2).")
         pf.addRow("Paper:", self.paper)
         self.orientation = QComboBox()
         for key, label in (("auto", "Auto (the larger scale)"), ("landscape", "Landscape"),
@@ -142,20 +145,39 @@ class BlueprintSettingsWidget(QWidget):
         for key, (label, _line, _paper) in BLUEPRINT_COLOR_PRESETS.items():
             self.color_preset.addItem(label, key)
         self.color_preset.addItem("Custom", "custom")
-        self.color_preset.setToolTip("The ink and the paper. The blueprint preset is white "
-                                     "lines on Prussian blue, the cyanotype's look; the PDF, "
-                                     "the SVG and the printer take the colors (a printer "
-                                     "leaves its own margin white), the DXF does not.")
+        self.color_preset.setToolTip("Sets the lines, the text, the labels, the warnings and "
+                                     "the paper together. The blueprint preset is white lines "
+                                     "on Prussian blue, the cyanotype's look; the PDF, the SVG "
+                                     "and the printer take the colors (a printer leaves its "
+                                     "own margin white), the DXF does not.")
         self.color_preset.currentIndexChanged.connect(self._on_preset)
         lf.addRow("Colors:", self.color_preset)
-        swatches = QHBoxLayout()
+        swatches = QGridLayout()
+        swatches.setHorizontalSpacing(6)
         self.line_color = ColorSwatch("Line color")
+        self.text_color = ColorSwatch("Text color")
+        self.label_color = ColorSwatch("Label color")
+        self.warning_color = ColorSwatch("Warning color")
         self.paper_color = ColorSwatch("Paper color")
-        for sw, label in ((self.line_color, "lines"), (self.paper_color, "paper")):
-            swatches.addWidget(sw)
-            swatches.addWidget(QLabel(label))
+        for i, (sw, label, tip) in enumerate((
+                (self.line_color, "lines", "The drawing's lines and arrowheads."),
+                (self.text_color, "text", "The dimensions, the title block's entries and the notes."),
+                (self.label_color, "labels", "The view titles, the title block's captions and the "
+                                             "sheet's other captions."),
+                (self.warning_color, "warnings", "A check that failed, and a note that warns."),
+                (self.paper_color, "paper", "The sheet's background."))):
+            row, col = divmod(i, 3)
+            sw.setToolTip(f"{tip} Click to choose.")
+            swatches.addWidget(sw, row, 2 * col)
+            swatches.addWidget(QLabel(label), row, 2 * col + 1)
             sw.on_change(self._on_swatch)
-        swatches.addStretch(1)
+        self.paper_transparent = QCheckBox("Transparent")
+        self.paper_transparent.setToolTip("Paint no background: the PDF, the SVG and the printer "
+                                          "lay down only the lines and the text, for colored "
+                                          "paper or a printer with white toner.")
+        self.paper_transparent.toggled.connect(self.paper_color.setDisabled)
+        swatches.addWidget(self.paper_transparent, 1, 4, 1, 2)
+        swatches.setColumnStretch(6, 1)
         lf.addRow("", swatches)
         lay.addWidget(lettering)
 
@@ -170,10 +192,17 @@ class BlueprintSettingsWidget(QWidget):
         self.view_folded.setToolTip("The closed-temple check drawn: the temples folded across "
                                     "the back, which should cross the center and clear the lenses.")
         self.sheet_template = QCheckBox("Sheet 2: the 1:1 alignment template")
-        self.sheet_template.setToolTip("The plan of the open frame at 1:1 with the tips and "
+        self.sheet_template.setToolTip("The top view of the open frame at 1:1 with the tips and "
                                        "ear points in ±2 mm targets, the side view and a ruler.")
+        self.template_preform = QCheckBox("Sheet 2: the frame before forming, dotted")
+        self.template_preform.setToolTip(
+            "A light dotted outline of the flat front and the temples, straight, open by the "
+            "splay that forming takes back: a guide for temple marriage. It stands wider than "
+            "the formed frame; on letter, legal or A4 the temple tips run off the sheet.")
+        self.sheet_template.toggled.connect(self.template_preform.setEnabled)
         for cb in (self.view_front, self.view_top, self.view_side, self.view_hinge,
-                   self.view_notes, self.view_folded, self.sheet_template):
+                   self.view_notes, self.view_folded, self.sheet_template,
+                   self.template_preform):
             vf.addRow(cb)
         lay.addWidget(views)
 
@@ -231,16 +260,21 @@ class BlueprintSettingsWidget(QWidget):
         key = self.color_preset.currentData()
         if key in BLUEPRINT_COLOR_PRESETS:
             _label, line, paper = BLUEPRINT_COLOR_PRESETS[key]
+            text, label, warning = lettering_colors(line, paper)
             self.line_color.set_color(line)
+            self.text_color.set_color(text)
+            self.label_color.set_color(label)
+            self.warning_color.set_color(warning)
             self.paper_color.set_color(paper)
 
     def _on_swatch(self) -> None:
         """A picked color: the preset combo says which preset it matches,
         or Custom."""
         line, paper = self.line_color.color, self.paper_color.color
+        lettering = (self.text_color.color, self.label_color.color, self.warning_color.color)
         match = "custom"
         for key, (_label, pl, pp) in BLUEPRINT_COLOR_PRESETS.items():
-            if pl == line and pp == paper:
+            if pl == line and pp == paper and lettering_colors(pl, pp) == lettering:
                 match = key
         self.color_preset.blockSignals(True)
         self.color_preset.setCurrentIndex(max(self.color_preset.findData(match), 0))
@@ -259,7 +293,12 @@ class BlueprintSettingsWidget(QWidget):
             i = self.font.count() - 1
         self.font.setCurrentIndex(max(i, 0))
         self.line_color.set_color(s.line_color)
+        self.text_color.set_color(s.text_color)
+        self.label_color.set_color(s.label_color)
+        self.warning_color.set_color(s.warning_color)
         self.paper_color.set_color(s.paper_color)
+        self.paper_transparent.setChecked(bool(s.paper_transparent))
+        self.paper_color.setDisabled(bool(s.paper_transparent))
         self._on_swatch()
         i = next((j for j in range(self.scale.count())
                   if abs(float(self.scale.itemData(j)) - float(s.scale)) < 1e-6), -1)
@@ -273,8 +312,10 @@ class BlueprintSettingsWidget(QWidget):
         for cb, v in ((self.view_front, s.view_front), (self.view_top, s.view_top),
                       (self.view_side, s.view_side), (self.view_hinge, s.view_hinge),
                       (self.view_notes, s.view_notes), (self.view_folded, s.view_folded),
-                      (self.sheet_template, s.sheet_template)):
+                      (self.sheet_template, s.sheet_template),
+                      (self.template_preform, s.template_preform)):
             cb.setChecked(bool(v))
+        self.template_preform.setEnabled(bool(s.sheet_template))
         for edit, v in ((self.owner, s.owner), (self.author, s.author),
                         (self.design_name, s.design_name), (self.id_number, s.id_number),
                         (self.revision, s.revision), (self.document_type, s.document_type),
@@ -338,10 +379,14 @@ class BlueprintSettingsWidget(QWidget):
             font_family=str(self.font.currentData() or ""), text_width_em=base.text_width_em,
             dim_text=self.dim_text.currentData(),
             line_color=self.line_color.color, paper_color=self.paper_color.color,
+            text_color=self.text_color.color, label_color=self.label_color.color,
+            warning_color=self.warning_color.color,
+            paper_transparent=self.paper_transparent.isChecked(),
             view_front=self.view_front.isChecked(), view_top=self.view_top.isChecked(),
             view_side=self.view_side.isChecked(), view_hinge=self.view_hinge.isChecked(),
             view_notes=self.view_notes.isChecked(), view_folded=self.view_folded.isChecked(),
             sheet_template=self.sheet_template.isChecked(),
+            template_preform=self.template_preform.isChecked(),
             owner=self.owner.text().strip(), author=self.author.text().strip(),
             design_name=self.design_name.text().strip() if self._show_cells else base.design_name,
             id_number=self.id_number.text().strip() if self._show_cells else base.id_number,
@@ -369,8 +414,8 @@ class DraftDefaultsWidget(QWidget):
         self.side.setSingleStep(0.5)
         self.side.setDecimals(1)
         self.side.setSuffix("°")
-        self.side.setToolTip("The angle of side a new project's temples hang at.")
-        form.addRow("Angle of side:", self.side)
+        self.side.setToolTip("The pantoscopic angle a new project's temples hang at.")
+        form.addRow("Pantoscopic angle:", self.side)
         self.splay = QDoubleSpinBox()
         self.splay.setRange(*SPLAY_RANGE)
         self.splay.setSingleStep(0.5)
@@ -402,7 +447,7 @@ class DraftDefaultsWidget(QWidget):
         self.slant.setDecimals(0)
         self.slant.setSuffix("°")
         self.slant.setToolTip("The barrel axis tilted from the pocket's floor, top toward the "
-                              "front; it adds to the angle of side the hinge alone gives.")
+                              "front; it adds to the pantoscopic angle the hinge alone gives.")
         form.addRow("Hinge slant:", self.slant)
         self.stop = QDoubleSpinBox()
         self.stop.setRange(80.0, 180.0)
@@ -435,7 +480,7 @@ class DraftDefaultsWidget(QWidget):
 
 
 def draft_defaults(prefs: dict) -> tuple[float, float, DraftHinge, BlueprintSettings]:
-    """What Preferences ▸ Blueprint holds: (angle of side, splay, the
+    """What Preferences ▸ Blueprint holds: (pantoscopic angle, splay, the
     hinge, the blueprint settings), each sparse over the schema."""
     d = prefs.get("draft") if isinstance(prefs.get("draft"), dict) else {}
     try:

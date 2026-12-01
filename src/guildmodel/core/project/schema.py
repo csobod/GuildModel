@@ -1902,8 +1902,9 @@ PAPER_SIZES: dict[str, tuple[str, float, float]] = {
     "a3":          ("A3",                         297.0, 420.0),
 }
 #: The drawing scales the auto choice picks from, largest first: ISO 5455's
-#: with 1:1.5 and 1:2.5 between, as eyewear sheets use them to fit a page.
-STANDARD_SCALES = (2.0, 1.0, 2.0 / 3.0, 0.5, 0.4, 0.2)
+#: with 1:1.25, 1:1.5 and 1:2.5 between, as eyewear sheets use them to fit a
+#: page.
+STANDARD_SCALES = (2.0, 1.0, 0.8, 2.0 / 3.0, 0.5, 0.4, 0.2)
 
 #: The blueprint's color presets, (line, paper) as hex: the drawing office's
 #: black on white, the true blueprint (white lines on Prussian blue, the
@@ -1923,6 +1924,18 @@ def hex_color(value, default: str) -> str:
     if len(text) == 7 and text[0] == "#" and all(c in "0123456789abcdef" for c in text[1:]):
         return text
     return default
+
+
+def lettering_colors(line: str, paper: str) -> tuple[str, str, str]:
+    """The lettering a preset (or a project written before the lettering had
+    its own colors) starts from: (text, labels, warnings). The text is the
+    line color; the labels are the line color faded 40 % toward the paper;
+    a warning is amber on a dark paper and red on a light one."""
+    ink = [int(line[i:i + 2], 16) for i in (1, 3, 5)]
+    back = [int(paper[i:i + 2], 16) for i in (1, 3, 5)]
+    label = "#" + "".join(f"{int(0.6 * a + 0.4 * b):02x}" for a, b in zip(ink, back))
+    dark = (max(back) + min(back)) / 510.0 < 0.5      # HSL lightness
+    return line, label, "#ffb74d" if dark else "#a03020"
 
 
 class BlueprintSettings(BaseModel):
@@ -1947,6 +1960,10 @@ class BlueprintSettings(BaseModel):
     view_notes: bool = True        # the notes, the tolerance table, the checks
     view_folded: bool = False      # the folded temples dashed in the front view
     sheet_template: bool = True    # sheet 2: the 1:1 alignment template
+    # On sheet 2, dotted: the frame before forming, the front flat and the
+    # temples straight at the splay forming takes back; the guide for temple
+    # marriage. Nothing is drawn for a flat frame.
+    template_preform: bool = True
     scale: float = 0.0             # 0 = auto, else the drawing scale (0.5 = 1:2)
     border: bool = True
     line_weight_mm: float = 0.35
@@ -1965,6 +1982,17 @@ class BlueprintSettings(BaseModel):
     # (`BLUEPRINT_COLOR_PRESETS`). The DXF carries neither.
     line_color: str = "#000000"
     paper_color: str = "#ffffff"
+    # The lettering's own colors: the text (the dimensions, the title block's
+    # entries, the notes), the labels (the view titles, the title block's
+    # captions, the sheet's captions) and a warning (a check that failed).
+    # Empty in a file written before 2.3.2: `_held` fills them from the two
+    # colors above, so such a file draws as it did (`lettering_colors`).
+    text_color: str = ""
+    label_color: str = ""
+    warning_color: str = ""
+    # Paint no background: only the lines and the text reach the page, for
+    # colored paper or a printer with white toner. `paper_color` stays.
+    paper_transparent: bool = False
     # ISO 7200's cells
     owner: str = ""                # the legal owner (the shop)
     author: str = ""               # the creator
@@ -1989,13 +2017,19 @@ class BlueprintSettings(BaseModel):
         self.text_width_em = min(max(float(self.text_width_em), 0.3), 0.9)
         self.line_color = hex_color(self.line_color, "#000000")
         self.paper_color = hex_color(self.paper_color, "#ffffff")
+        text, label, warning = lettering_colors(self.line_color, self.paper_color)
+        self.text_color = hex_color(self.text_color, text)
+        self.label_color = hex_color(self.label_color, label)
+        self.warning_color = hex_color(self.warning_color, warning)
         return self
 
     @property
     def color_preset(self) -> str:
-        """The preset the two colors match, else "custom"."""
+        """The preset the colors match, else "custom"; the transparent
+        paper is a separate switch."""
         for key, (_label, line, paper) in BLUEPRINT_COLOR_PRESETS.items():
-            if line == self.line_color and paper == self.paper_color:
+            if (line, paper) == (self.line_color, self.paper_color) and lettering_colors(
+                    line, paper) == (self.text_color, self.label_color, self.warning_color):
                 return key
         return "custom"
 

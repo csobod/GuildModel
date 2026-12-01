@@ -2,10 +2,11 @@
 generator, the printer and a QImage all drive `paint_sheet`, which walks the
 sheet model `core.draft.sheet` composes. Pens are sized on paper (the line
 weight the settings name for the part's outlines, thinner for the rest),
-text is set in the settings' font at the sheet's sizes, the ink and the
-paper are the settings' colors (black on white, or a true blueprint), and a
-view's strokes are scaled by its placement; its texts were composed at
-paper size over the scale, so they come out the size the sheet model meant.
+text is set in the settings' font at the sheet's sizes, the lines, the
+lettering and the paper are the settings' colors (the paper may be left
+unpainted), and a view's strokes are scaled by its placement; its texts were
+composed at paper size over the scale, so they come out the size the sheet
+model meant.
 
 GuildDraw's `export/template_print.py` is the model: one device-agnostic
 painter, the drivers thin."""
@@ -34,23 +35,35 @@ _PENS = {
     "thin": (0.5, None),
     "dim": (0.5, None),
     "border": (1.4, None),
+    "ghost": (0.45, (0.5, 1.0)),
 }
 
 
 @dataclass(frozen=True)
 class RenderStyle:
     """How a sheet is painted: the outlines' weight on paper, the font, the
-    ink and the paper. `from_settings` reads a `BlueprintSettings`."""
+    ink, the lettering's colors and the paper. An empty lettering color
+    falls back as a sheet from before they had their own did: the text the
+    ink, the labels the ink faded toward the paper, a warning amber on a
+    dark paper and red on a light one. `from_settings` reads a
+    `BlueprintSettings`."""
     line_weight_mm: float = 0.35
     font_family: str = ""
     line_color: str = "#000000"
     paper_color: str = "#ffffff"
+    text_ink: str = ""
+    label_ink: str = ""
+    warning_ink: str = ""
+    transparent: bool = False
 
     @classmethod
     def from_settings(cls, settings) -> "RenderStyle":
         return cls(line_weight_mm=float(settings.line_weight_mm),
                    font_family=str(settings.font_family or ""),
-                   line_color=str(settings.line_color), paper_color=str(settings.paper_color))
+                   line_color=str(settings.line_color), paper_color=str(settings.paper_color),
+                   text_ink=str(settings.text_color), label_ink=str(settings.label_color),
+                   warning_ink=str(settings.warning_color),
+                   transparent=bool(settings.paper_transparent))
 
     @property
     def ink(self) -> QColor:
@@ -61,16 +74,20 @@ class RenderStyle:
         return QColor(self.paper_color)
 
     def text_color(self, style: str) -> QColor:
-        """The ink for a text style: muted is the ink faded toward the
-        paper; a warning is red on a light paper, amber on a dark one."""
+        """The color of a text style: muted is the labels', a warning its
+        own, the rest the text's."""
         ink, paper = self.ink, self.paper
         if style == "muted":
+            if self.label_ink:
+                return QColor(self.label_ink)
             return QColor(int(0.6 * ink.red() + 0.4 * paper.red()),
                           int(0.6 * ink.green() + 0.4 * paper.green()),
                           int(0.6 * ink.blue() + 0.4 * paper.blue()))
         if style == "warning":
+            if self.warning_ink:
+                return QColor(self.warning_ink)
             return QColor("#ffb74d") if paper.lightnessF() < 0.5 else QColor("#a03020")
-        return ink
+        return QColor(self.text_ink) if self.text_ink else ink
 
     def font(self, size_mm: float, px_per_mm: float, style: str) -> QFont:
         font = QFont(self.font_family or DEFAULT_FONT)
@@ -150,15 +167,17 @@ def _style_of(line_weight_mm, style) -> RenderStyle:
 def paint_sheet(painter: QPainter, px_per_mm: float, sheet: Sheet,
                 line_weight_mm: float = 0.35, style: RenderStyle | None = None) -> None:
     """Paint one sheet; the painter's origin is the page's top-left corner,
-    one unit a device pixel. The paper is painted first, in its color."""
+    one unit a device pixel. The paper is painted first, in its color,
+    unless it is transparent."""
     style = _style_of(line_weight_mm, style)
     lw = style.line_weight_mm
     ink = style.ink
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     s = px_per_mm
-    painter.fillRect(0, 0, int(round(sheet.width * s)) + 1, int(round(sheet.height * s)) + 1,
-                     style.paper)
+    if not style.transparent:
+        painter.fillRect(0, 0, int(round(sheet.width * s)) + 1, int(round(sheet.height * s)) + 1,
+                         style.paper)
     painter.setBrush(Qt.BrushStyle.NoBrush)
     for st in sheet.strokes:
         painter.setPen(_pen(st.style, lw, s, ink))
@@ -195,8 +214,9 @@ def render_png(sheet: Sheet, dpi: float = 150.0, line_weight_mm: float = 0.35,
     style = _style_of(line_weight_mm, style)
     s = dpi / 25.4
     img = QImage(int(round(sheet.width * s)), int(round(sheet.height * s)),
-                 QImage.Format.Format_RGB32)
-    img.fill(style.paper)
+                 QImage.Format.Format_ARGB32_Premultiplied if style.transparent
+                 else QImage.Format.Format_RGB32)
+    img.fill(Qt.GlobalColor.transparent if style.transparent else style.paper)
     painter = QPainter(img)
     try:
         paint_sheet(painter, s, sheet, style=style)

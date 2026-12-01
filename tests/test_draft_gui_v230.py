@@ -120,7 +120,7 @@ def test_pressing_d_assembles_the_frame_and_the_targets_reach_the_project(
     win._clear_dirty()
 
     win._act_draft.setChecked(True)
-    assert rec.badges[-1].startswith("DRAFT · side 8.0° · splay 0.0° · Rivet")
+    assert rec.badges[-1].startswith("DRAFT · panto 8.0° · splay 0.0° · Rivet")
     assert not win._draft_panel.isHidden() and win._forming_panel.isHidden()
     assert not win._dirty, "looking is not editing"
     scene = [c[1] for c in rec.calls if c[0] == "formed"][-1]
@@ -137,7 +137,7 @@ def test_pressing_d_assembles_the_frame_and_the_targets_reach_the_project(
     panel.side.setValue(10.0)
     app.processEvents()
     assert win._workspaces[0].forming.pantoscopic_tilt_deg == 10.0
-    assert rec.badges[-1].startswith("DRAFT · side 10.0° · splay 3.0°")
+    assert rec.badges[-1].startswith("DRAFT · panto 10.0° · splay 3.0°")
     panel.kind.setCurrentIndex(panel.kind.findData("spring"))
     app.processEvents()
     assert win._draft.hinge.kind.value == "spring" and "Spring" in rec.badges[-1]

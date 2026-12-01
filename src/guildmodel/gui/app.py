@@ -3213,6 +3213,31 @@ class PrefsDialog(QDialog):
         app_form.addRow(self._build_open_check)
         gen_lay.addWidget(app_box)
 
+        # The mouse wheel (gui/wheel_guard): how long a clicked field waits
+        # before the wheel turns it. GuildDraw has the same setting.
+        from guildmodel.gui import wheel_guard
+        wheel_box = QGroupBox("Mouse wheel")
+        wheel_form = QFormLayout(wheel_box)
+        self._wheel_delay = QDoubleSpinBox()
+        self._wheel_delay.setRange(0.0, wheel_guard.MAX_DELAY_SECONDS)
+        self._wheel_delay.setSingleStep(0.1)
+        self._wheel_delay.setDecimals(2)
+        self._wheel_delay.setSuffix(" s")
+        self._wheel_delay.setSpecialValueText("No delay")
+        self._wheel_delay.setKeyboardTracking(False)
+        self._wheel_delay.setValue(
+            wheel_guard.clamp_delay(prefs.get(wheel_guard.PREF_KEY)))
+        self._wheel_delay.setToolTip(
+            "The mouse wheel scrolls a panel and never changes a value it only\n"
+            "passes over. Click a number field or a slider, and the wheel turns\n"
+            "that one value while the pointer stays on it.\n"
+            "With no delay, the click takes the field at once. Set a delay to\n"
+            "keep a click made by mistake, followed at once by a scroll, from\n"
+            "changing anything: a line then grows along the field while it\n"
+            "waits, and once the line is whole the wheel is the field's.")
+        wheel_form.addRow("Field select delay:", self._wheel_delay)
+        gen_lay.addWidget(wheel_box)
+
         # The offers GuildModel makes, each with a "Don't ask again" on the box
         # itself; this is where a silenced one is turned back on.
         prompt_box = QGroupBox("Prompts")
@@ -3236,6 +3261,12 @@ class PrefsDialog(QDialog):
              "Offer to save a project's per-tool feeds to the tool library",
              "Asked on Generate when a tool's feed, plunge or spindle on the Cut "
              "tab differs from the tool's own library feeds."),
+            ("prompt_newer_version",
+             "Remind me to look for a newer version",
+             "Once a copy is 45 days old, a line at the foot of the window says so "
+             "and points to guild.vision/software. GuildModel never connects to the "
+             "internet: it goes by the date of its own release, and the page opens "
+             "in your browser."),
         ):
             cb = QCheckBox(label)
             cb.setChecked(bool(prefs.get(key, True)))
@@ -3511,6 +3542,21 @@ class PrefsDialog(QDialog):
         self._on_scale_preview(self._scale_combo.currentIndex())
         mode_form.addRow("UI scale:", self._scale_combo)
         mode_form.addRow("", self._scale_sample)
+        # The typeface (gui/style/ui_font): the one the program ships, or the
+        # computer's own. GuildDraw has the same setting.
+        from guildmodel.gui.style import ui_font
+        self._font_combo = QComboBox()
+        self._font_combo.addItem(
+            f"{ui_font.FAMILY} (the same on every computer)", ui_font.BUNDLED)
+        self._font_combo.addItem("This computer's own", ui_font.SYSTEM)
+        self._font_combo.setCurrentIndex(
+            0 if ui_font.wants_bundled(prefs.get(ui_font.PREF_KEY)) else 1)
+        self._font_combo.setToolTip(
+            "The face the whole interface is drawn in.\n"
+            "Noto Sans comes with the program, so GuildModel and GuildDraw look\n"
+            "the same on Windows, macOS and Linux. If it does not read well on\n"
+            "your screen, choose this computer's own.")
+        mode_form.addRow("Typeface:", self._font_combo)
         ap_lay.addWidget(mode_box)
 
         # Viewport preset — GuildDraw's canvas themes, shared verbatim so the
@@ -4422,8 +4468,10 @@ class PrefsDialog(QDialog):
         out = {
             "dark_mode": self._dark_check.isChecked(),
             "ui_scale": scale_key if scale_key == "auto" else float(scale_key),
+            "ui_font": self._font_combo.currentData(),
             "show_log_on_start": self._log_check.isChecked(),
             "build_on_open": self._build_open_check.isChecked(),
+            "wheel_delay_s": round(self._wheel_delay.value(), 2),
             "model_kernel": self._model_kernel_combo.currentData(),
             "preview_resolution_mm": round(self._preview_res.value(), 2),
             "export_resolution_mm": round(self._export_res.value(), 2),
@@ -4491,11 +4539,26 @@ class MainWindow(QMainWindow):
         # Persistent preferences (~/.guildmodel/prefs.json — GuildDraw pattern)
         self._prefs = prefs_mod.load()
         self._dark_mode = bool(self._prefs["dark_mode"])
+        from guildmodel.gui.style import ui_font
+        theme.set_ui_font(ui_font.wants_bundled(self._prefs.get(ui_font.PREF_KEY)))
+        # The base style every platform shares, before a single widget is
+        # built: a widget sized under the platform's own style keeps that size
+        # (gui/style/look). `boot` has done this already; a window made any
+        # other way gets it here.
+        from guildmodel.gui.style import look
+        look.use_fusion(QApplication.instance())
         # Tooltips: wrapped to a readable width app-wide, and off altogether
         # when the maker says so — the ? at the end of the toolbar (gui/tooltips).
         self._tooltip_filter = TooltipFilter(
             enabled=bool(self._prefs.get("tooltips", True)), parent=self)
         QApplication.instance().installEventFilter(self._tooltip_filter)
+        # The wheel scrolls a panel; it turns a value only after a click and a
+        # rest, in every tab, panel and dialog (gui/wheel_guard; GuildDraw's,
+        # shared).
+        from guildmodel.gui.wheel_guard import PREF_KEY as _WHEEL_KEY, WheelGuard
+        self._wheel_guard = WheelGuard(
+            QApplication.instance(), parent=self,
+            delay_seconds=self._prefs.get(_WHEEL_KEY))
         # Appearance prefs go into the theme module before any surface is
         # built, so the first paint already honors them.
         _apply_appearance_prefs(self._prefs)
@@ -4766,8 +4829,9 @@ class MainWindow(QMainWindow):
             # Re-derive the scale rather than defaulting it: the stylesheet
             # carries the scaled font sizes, so restyling without it would snap
             # the whole UI back to the design baseline on a theme toggle.
-            app.setStyleSheet(theme.stylesheet(
-                dark, hidpi.stylesheet_scale(app, self._prefs)))
+            # The whole look, not the sheet alone: the palette is this mode's
+            # too, and the base style is every platform's (gui/style/look).
+            theme.apply_look(app, dark, hidpi.stylesheet_scale(app, self._prefs))
         self.canvas.set_dark_mode(dark)
         self.view3d.set_dark_mode(dark)
         self.bed_canvas.set_dark_mode(dark)
@@ -5318,12 +5382,8 @@ class MainWindow(QMainWindow):
 
         # A field in a scrolling sidebar must not take the wheel until it is
         # clicked (session two of M20): a scroll down the panel rewrote the bed
-        # zero, a rotation, an offset.
-        from guildmodel.gui.widgets.quiet import make_quiet
-        make_quiet(self._bed_width_spin, self._bed_height_spin, self._bed_zero_combo,
-                   self._bed_holddown_spin, self._bed_role_combo, self._bed_part_zone_combo,
-                   self._bed_rot_spin, self._bed_nudge_x, self._bed_nudge_y,
-                   self._bed_stop_x, self._bed_stop_y)
+        # zero, a rotation, an offset. Since 2.3.2 that is the application's
+        # rule and these fields need no guard of their own (gui/wheel_guard).
         self._apply_worktable_icons(getattr(self, "_dark_mode", False))
         v.addStretch(0)
         return page
@@ -7178,7 +7238,7 @@ class MainWindow(QMainWindow):
         self._act_draft.setShortcut("D")
         self._act_draft.setToolTip(
             "Draft — the assembled frame after forming: the temples bent and\n"
-            "opened at the angle of side and the splay, the hinge filled in,\n"
+            "opened at the pantoscopic angle and the splay, the hinge filled in,\n"
             "the bench checks; the way to the blueprint  (D)")
         self._act_draft.setEnabled(False)
         self._act_draft.toggled.connect(self._on_draft_toggled)
@@ -7534,6 +7594,15 @@ class MainWindow(QMainWindow):
         self._act_prefs.setShortcut(QKeySequence("Ctrl+,"))
 
         help_menu = mb.addMenu("&Help")
+        # A newer version: the page in the maker's browser, and a reminder by
+        # this copy's age. The program asks no server (gui/update_notice).
+        from guildmodel import __release_date__, __version__
+        from guildmodel.gui.update_notice import NewerVersionNotice
+        self._newer_version = NewerVersionNotice(
+            self, "GuildModel", __version__, __release_date__,
+            lambda: self._prefs, lambda: prefs_mod.save(self._prefs))
+        self._act_newer_version = self._newer_version.add_help_action(help_menu)
+        help_menu.addSeparator()
         about_act = QAction("&About GuildModel", self)
         about_act.triggered.connect(self._on_about)
         help_menu.addAction(about_act)
@@ -8301,6 +8370,7 @@ class MainWindow(QMainWindow):
         p = dlg.to_prefs()
         old_preview_res = self._prefs["preview_resolution_mm"]
         scale_changed = p.get("ui_scale") != self._prefs.get("ui_scale")
+        font_changed = p.get("ui_font") != self._prefs.get("ui_font")
         appearance_changed = any(
             p.get(k) != self._prefs.get(k)
             for k in ("viewport", "render3d", "toolpath_palette",
@@ -8308,6 +8378,7 @@ class MainWindow(QMainWindow):
         forming_changed = p.get("forming") != self._prefs.get("forming")
         self._prefs.update(p)
         prefs_mod.save(self._prefs)
+        self._wheel_guard.set_delay(self._prefs.get("wheel_delay_s"))
         if forming_changed:
             # Preferences ▸ Forming (2.3): the radius rule into the panel,
             # the neutral surface into whatever formed view is up.
@@ -8322,6 +8393,10 @@ class MainWindow(QMainWindow):
         # font here, stylesheet via the restyle below. `apply_ui_scale` is
         # idempotent (absolute, from the platform base), so this is safe to
         # run any number of times.
+        if font_changed:
+            from guildmodel.gui.style import ui_font
+            theme.set_ui_font(ui_font.wants_bundled(self._prefs.get(ui_font.PREF_KEY)))
+            appearance_changed = True     # the stylesheet names the face
         if scale_changed:
             app = QApplication.instance()
             hidpi.apply_ui_scale(
@@ -11461,7 +11536,7 @@ class MainWindow(QMainWindow):
 
     def _draft_forming(self):
         """The front's forming for the draft: the Forming panel's values,
-        the panel's angle-of-side target, the shop's neutral surface."""
+        the panel's pantoscopic angle, the shop's neutral surface."""
         forming = self._active_forming()
         return forming.model_copy(update={"pantoscopic_tilt_deg": self._draft_panel.side_target()})
 
@@ -11570,8 +11645,8 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _draft_badge(asm, forming) -> str:
-        """DRAFT · side 8.0° · splay 0.0° · Rivet, 5 barrels — the strip label."""
-        parts = ["DRAFT", f"side {forming.pantoscopic_tilt_deg:.1f}°"]
+        """DRAFT · panto 8.0° · splay 0.0° · Rivet, 5 barrels — the strip label."""
+        parts = ["DRAFT", f"panto {forming.pantoscopic_tilt_deg:.1f}°"]
         if asm is not None:
             parts.append(f"splay {asm.draft.splay_deg:.1f}°")
             s = asm.right or asm.left
@@ -11809,7 +11884,7 @@ class MainWindow(QMainWindow):
         if sheets[0].scale < 0.5:
             self.append_log("[blueprint] The views fit this paper at "
                             f"1:{round(1.0 / sheets[0].scale, 2):g}; A3 or tabloid holds them "
-                            "at 1:1, letter and A4 in portrait at 1:2.")
+                            "at 1:1, and legal does with the hinge detail and the notes off.")
         self.append_log(f"[blueprint] Wrote {names}: {len(sheets)} sheet(s), sheet 1 at "
                         f"1:{1.0 / sheets[0].scale:g}" if sheets[0].scale < 1 else
                         f"[blueprint] Wrote {names}: {len(sheets)} sheet(s), sheet 1 at "
@@ -11817,6 +11892,9 @@ class MainWindow(QMainWindow):
         if clipped:
             self.append_log("[blueprint] The 1:1 template is larger than the page and is "
                             "cropped at the margin; a larger paper holds it whole.")
+        if any(sh.preform_cut for sh in sheets):
+            self.append_log("[blueprint] On this paper the dotted frame before forming runs off "
+                            "the sheet at the temple tips; tabloid or A3 holds it whole.")
         self.status_lbl.setText(f"Blueprint written: {names}")
 
     def _formed_stamp(self) -> tuple:

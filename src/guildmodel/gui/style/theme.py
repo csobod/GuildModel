@@ -20,6 +20,8 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from guildmodel.gui.style import ui_font
+
 # ---------------------------------------------------------------------------
 # Light theme — GuildDraw QSS port (framedraft/app.py:118) + GuildModel extras
 # ---------------------------------------------------------------------------
@@ -433,13 +435,129 @@ _INDICATOR_COLORS = {
 }
 
 
+# The arrows of a spin box and a combo box are drawn by the stylesheet as well,
+# with GuildDraw's rules and GuildDraw's chevrons (framedraft/theme.py); keep
+# the two in step. The field rules in QSS take the frame away from the platform
+# style, and for a spin box Qt then still asks that style where the two buttons
+# go, while it reserves the width of one of them for the number. Fusion and
+# macOS stack the buttons, so one width is right. Windows 11 sets them side by
+# side, and the number ran under the up arrow (2026-11-30). A button that has a
+# rule of its own is placed by the stylesheet alone, so the fields are the same
+# on every desktop; `tests/test_spin_arrows.py` holds that with a platform
+# style that answers nonsense.
+#
+# No `padding-right` on either field, which GuildDraw's sheet had until its
+# 2.3.1 (18 px and 20 px): Qt already takes the buttons' width off the text
+# and adds it to the size hint, so the padding only left blank beside the
+# arrows.
+_ARROW_QSS = """
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+    subcontrol-origin: border; width: 16px;
+    border: none; border-left: 1px solid %(border)s; background: transparent;
+}
+QAbstractSpinBox::up-button { subcontrol-position: top right; border-top-right-radius: 3px; }
+QAbstractSpinBox::down-button { subcontrol-position: bottom right; border-bottom-right-radius: 3px; }
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {
+    background-color: %(hover)s;
+}
+QAbstractSpinBox::up-arrow { image: url("%(up)s"); width: 9px; height: 9px; }
+QAbstractSpinBox::down-arrow { image: url("%(down)s"); width: 9px; height: 9px; }
+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off {
+    image: url("%(up_off)s");
+}
+QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off {
+    image: url("%(down_off)s");
+}
+QComboBox::drop-down {
+    subcontrol-origin: padding; subcontrol-position: center right;
+    width: 18px; border: none;
+}
+QComboBox::down-arrow { image: url("%(down)s"); width: 10px; height: 10px; }
+QComboBox::down-arrow:disabled { image: url("%(down_off)s"); }
+/* The bar of a progress dialog, as GuildDraw draws its own: left to Qt it was
+   filled with the palette's highlight, a color this sheet never chose. */
+QProgressBar { border: 1px solid %(border)s; border-radius: 3px; text-align: center; }
+QProgressBar::chunk { background-color: %(ink)s; border-radius: 2px; }
+"""
+
+_ARROW_COLORS = {
+    False: {"border": "#d4a840", "hover": "#ffe9b8", "ink": "#1f1f1f"},
+    True:  {"border": "#554433", "hover": "#3a3a3a", "ink": "#d4cfc0"},
+}
+
+
+def _arrow_values(dark: bool) -> dict[str, str]:
+    """The arrow rules' colors and chevron files for a mode: a file per mode
+    and per state, in that mode's ink or its disabled ink, as for the tick."""
+    mode = "dark" if dark else "light"
+    return {
+        **_ARROW_COLORS[dark],
+        "up":       (_ICONS / f"chevron-up-{mode}.svg").as_posix(),
+        "down":     (_ICONS / f"chevron-down-{mode}.svg").as_posix(),
+        "up_off":   (_ICONS / f"chevron-up-{mode}-off.svg").as_posix(),
+        "down_off": (_ICONS / f"chevron-down-{mode}-off.svg").as_posix(),
+    }
+
+
+#: What the application's palette is built from, per mode (`style.look`): the
+#: chrome, a field's ground, the ink, a disabled control's ink, a placeholder's.
+#: The same values the stylesheets above spell out; they color what the sheets
+#: leave to Qt (scroll bars, disabled icons, a menu's check marks).
+_LOOK_COLORS = {
+    False: {"window": "#ffd580", "base": "#fce9c2", "text": "#1f1f1f",
+            "disabled_text": "#a08c58", "placeholder": "#8a6d2f"},
+    True:  {"window": "#1a1a1a", "base": "#2a2a2a", "text": "#d4cfc0",
+            "disabled_text": "#6a6558", "placeholder": "#9a9382"},
+}
+
+
+def look_colors(dark: bool) -> dict[str, str]:
+    return dict(_LOOK_COLORS[bool(dark)])
+
+
+def apply_look(app, dark: bool, scale: float = 1.0) -> None:
+    """Give the application its whole look: the base style every platform
+    shares, the palette of this mode, and the stylesheet. Use this wherever
+    the stylesheet alone used to be set; `style.look` says why the other two
+    matter. (Qt is imported here and not above: this module stays plain.)"""
+    from guildmodel.gui.style import look
+
+    if _ui_font_bundled:
+        ui_font.load(_FONTS)        # a failure leaves the sheet to its fallbacks
+    look.apply(app, look_colors(dark), stylesheet(dark, scale))
+
+
+# The typeface. The sheets above name the faces each computer has of its own
+# (`ui_font.SYSTEM_STACK`); the program ships one, Noto Sans, and by default
+# names it first, so the interface is drawn in the same face on Windows, macOS
+# and Linux (`style.ui_font`, Preferences ▸ Appearance ▸ Typeface).
+_FONTS = _ICONS.parent / "fonts"
+_ui_font_bundled = True
+
+
+def set_ui_font(bundled: bool) -> None:
+    """The shipped face (True) or the computer's own (False), from the
+    preferences. Takes effect at the next `apply_look`."""
+    global _ui_font_bundled
+    _ui_font_bundled = bool(bundled)
+
+
+def ui_font_bundled() -> bool:
+    return _ui_font_bundled
+
+
 def stylesheet(dark: bool, scale: float = 1.0) -> str:
     """The full application stylesheet for the requested theme.
 
     `scale` is the UI scale factor — see `gui.hidpi.ui_scale`. 1.0 is the
     authored size and the historical behavior.
     """
-    base = (QSS_DARK if dark else QSS) + _INDICATOR_QSS % _INDICATOR_COLORS[bool(dark)]
+    dark = bool(dark)
+    base = ((QSS_DARK if dark else QSS)
+            + _INDICATOR_QSS % _INDICATOR_COLORS[dark]
+            + _ARROW_QSS % _arrow_values(dark))
+    base = base.replace(f"font-family: {ui_font.SYSTEM_STACK};",
+                        f"font-family: {ui_font.stack(_ui_font_bundled)};")
     return scale_qss(base, scale)
 
 

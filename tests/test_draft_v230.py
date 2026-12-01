@@ -314,7 +314,7 @@ def test_a_flat_front_hangs_its_temples_square():
         assert not t.butt_cut, "square to the back face: nothing to cut"
     assert R.temple.tip[0] == pytest.approx(-L.temple.tip[0])
     assert all(c.ok for c in asm.checks), [c for c in asm.checks if not c.ok]
-    assert {c.name for c in asm.checks} >= {"Angle of side, L against R", "Splay symmetric",
+    assert {c.name for c in asm.checks} >= {"Pantoscopic angle, L against R", "Splay symmetric",
                                             "Four-point touch", "Tips on a common plane",
                                             "No X-ing", "Folded temple R", "Folded temple L"}
 
@@ -446,7 +446,7 @@ def test_two_sheets_compose_and_fit_the_page(assembled):
     assert s1.height > s1.width, "portrait by default: the views stack down the page"
     keys = {p.view.key for p in s1.placed}
     assert keys >= {"front", "plan", "side", "hinge", "notes", "tables"}
-    assert s1.scale in (1.0, 2.0 / 3.0, 0.5, 0.4, 0.2)
+    assert s1.scale in (1.0, 0.8, 2.0 / 3.0, 0.5, 0.4, 0.2)
     # third angle: the plan above the front, the side below
     plan = next(p for p in s1.placed if p.view.key == "plan")
     front = next(p for p in s1.placed if p.view.key == "front")

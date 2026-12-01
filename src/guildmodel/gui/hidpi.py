@@ -175,10 +175,10 @@ def _clamp(scale: float) -> float:
     return max(1.0, min(float(scale), _SCALE_CEILING))
 
 
-#: The font size the stylesheet was authored against, in px at 96 DPI. Every
-#: `font-size` in `style/theme.py` is a ratio against this, so scaling the sheet
-#: by `desktop_font_scale()` makes the whole UI track the platform's own
-#: typography instead of pinning one designer's screen.
+#: The font size the stylesheet was authored against, in px. Every `font-size`
+#: in `style/theme.py` is a ratio against this, so scaling the sheet by
+#: `desktop_font_scale()` makes the whole UI follow a maker who has asked their
+#: desktop for larger or smaller text.
 DESIGN_BASE_PX = 13.0
 
 #: What Qt hands back when *no* platform theme answered — not a desktop choice.
@@ -224,20 +224,53 @@ def _base_font_size(app) -> float:
     return base
 
 
-def desktop_font_scale(app) -> float:
-    """How much bigger the platform's UI font is than the design baseline.
+def px_per_pt() -> float:
+    """Pixels in a point at 100 %: Qt's logical base DPI over 72.
 
-    The stylesheet pins 139 `font-size` values in px, which is why the app used
-    to look identical whatever the desktop asked for — on Windows (Segoe UI 9),
-    GNOME (Cantarell 11) and Plasma (Noto Sans 10) alike. Multiplying the sheet
-    by this ratio makes those authored sizes behave as *proportions*, so the app
-    inherits the platform's typography. That is most of what "renders well
-    across platforms" means in practice, and it needs no DPI guessing at all.
+    Qt's Cocoa plugin sets the base at 72, so on a Mac a point is a pixel and
+    the 13 pt system font is 13 px tall. Everywhere else the base is 96, and
+    Segoe UI 9 is 12 px. The 96 was assumed on every platform until
+    2026-11-30: a Mac got the whole stylesheet at 4/3 of its size, 17 px text
+    where the design and GuildDraw draw 13, in fields whose widths were
+    counted from the 13 px font. Only a pixel-sized platform font needs this
+    now (`desktop_font_scale`).
+    """
+    return 1.0 if sys.platform == "darwin" else 96.0 / 72.0
+
+
+def platform_standard_pt() -> float:
+    """The UI font size this platform ships with, in points: Segoe UI 9 on
+    Windows, the 13 pt system font on a Mac, 10 on the mainstream Linux
+    desktops (`_LINUX_DEFAULT_PT`)."""
+    if sys.platform == "darwin":
+        return 13.0
+    if sys.platform.startswith("win"):
+        return 9.0
+    return _LINUX_DEFAULT_PT
+
+
+def desktop_font_scale(app) -> float:
+    """How much bigger this desktop's UI font is than its platform's standard.
+
+    The stylesheet pins 139 `font-size` values in px. Multiplying the sheet by
+    this ratio makes those authored sizes behave as *proportions*, so a maker
+    who has set their desktop's text larger gets a larger GuildModel.
+
+    The ratio is taken against the platform's *own* standard size, not against
+    the design's 13 px. Until 2026-11-30 it was the second: Windows, whose
+    standard Segoe UI 9 is 12 px, drew the whole sheet at 12/13 and a Mac at
+    4/3 (`px_per_pt`), while Linux drew it at 1.03 and GuildDraw, which does
+    not scale its sheet, drew 13 px everywhere. A desktop at its platform's
+    standard size now draws the design as authored, on all three, and the two
+    programs agree. What is left is the maker's own choice: Windows text at
+    125 % or GNOME's 11 pt still enlarges the sheet in proportion.
     """
     base = _base_font_size(app)
     if base > 0:
-        return (base * 96.0 / 72.0) / DESIGN_BASE_PX
-    return (-base) / DESIGN_BASE_PX if base < 0 else 1.0
+        return base / platform_standard_pt()
+    if base < 0:                               # a pixel-sized default
+        return (-base) / (platform_standard_pt() * px_per_pt())
+    return 1.0
 
 
 def apply_ui_scale(app, scale: float) -> None:

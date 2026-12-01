@@ -152,5 +152,10 @@ def test_the_marker_is_not_over_applied():
     # opening at the General tab's height, there too. One more for 2.3.1, the
     # same day: a bed zeroed off its lower-left simulating where it cuts, in
     # `test_worktable_m20`, and one more there: the STEPCRAFT profile posting
-    # the bed in UCCNC's words.
-    assert marked == 91, f"{marked} tests marked `gui`, expected 91"
+    # the bed in UCCNC's words. Three more on 2026-11-30: in `test_wheel_guard`,
+    # no field of the window left to take focus from the wheel, and the
+    # wheel's delay read from the preferences and given back by the dialog; in
+    # `test_look`, the window on Fusion with the theme's palette. One more on
+    # 2026-12-01: the typeface as a preference, in `test_ui_font`; and one for
+    # the newer-version entry, line and preference, in `test_update_notice`.
+    assert marked == 96, f"{marked} tests marked `gui`, expected 96"

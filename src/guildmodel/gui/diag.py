@@ -71,8 +71,8 @@ def display_report(app, prefs: dict | None = None) -> str:
     add(f"  Qt reports    : {font.family()!r} {reported}"
         + ("  <-- Qt's generic fallback: no platform theme answered "
            "(PySide6 bundles its own Qt and cannot see a system-installed one)"
-           if hidpi.desktop_font_scale(app) * hidpi.DESIGN_BASE_PX
-           != (font.pointSizeF() * 96.0 / 72.0) else ""))
+           if font.pointSizeF() > 0
+           and abs(hidpi._base_font_size(app) - font.pointSizeF()) > 0.01 else ""))
     add(f"  design baseline: {hidpi.DESIGN_BASE_PX:.0f} px "
         f"(stylesheet font-size values are ratios against this)")
     return "\n".join(lines)

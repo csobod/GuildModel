@@ -3,7 +3,167 @@
 Release notes by version, newest first. The README keeps one status paragraph
 and the current release's note; everything else lives here.
 
-## v2.3.1 — the worktable, sorted; STEPCRAFT on UCCNC *(in progress, not released)*
+## v2.3.2 — the blueprint, laid out; the lettering's colors; the frame before forming; the same on Windows, macOS and Linux; the wheel
+
+### The blueprint (2026-11-09)
+
+**The views are centered and use the room the page has.** Sheet 1 centers what
+the top and front views draw on the page, so the frame's center line is the
+page's center line; the side view is centered on its own. The room left over
+is shared evenly above, between and below the views, and the same holds in
+the pane the notes leave. The dimensions sit closer to the views, the base
+curve's leader sits inside the top view and no longer below it, and the title
+block is 24 mm tall. **With the hinge detail and the notes off, legal paper
+holds the three views at 1:1**, in portrait; it did not before. Eight of the
+nine frames tried held 1:1; the largest (a 164 mm front with 153 mm temples)
+holds the new **1:1.25**, the scale added between 1:1 and 1:1.5 so a frame that
+just misses does not fall a whole step. A two-column landscape page was
+measured against it and fit six of the nine at 1:1 on legal, so portrait
+stays.
+
+**The view titles are larger, flush left and renamed.** A title is 3.8 mm
+tall, above its view's top left corner, and all of a sheet's titles share one
+left edge. They read **TOP**, **FRONT** and **SIDE (left temple)**: *top view*
+is the drafting term in the United States and is what the dialog's checkboxes
+already said; *plan* is an architect's word. The side view keeps the temple's
+name, since a "left side view" in drafting terms looks at the wearer's right.
+
+**Sheet 2 carries the frame before forming.** Under the top view, as a light
+dotted outline, is the frame as it is cut and hinged: the front flat and the
+temples straight, opened by the splay that forming takes back (the target plus
+the endpiece's turn, 19.4° per side on a base-4 front). It is the guide to lay
+a flat frame against at temple marriage, and the caption gives the angle. It
+stands wider than the formed frame: on letter, legal and A4 the temple tips
+run off the sheet and the caption says so; tabloid and A3 hold it whole.
+*Sheet 2: the frame before forming, dotted* turns it off; a flat frame has
+none. The DXF carries it on its own layer, `PREFORM`. Sheet 2 is portrait
+whenever portrait holds the pieces.
+
+**The lettering has its own colors.** Beside the lines and the paper the
+dialog now has swatches for the **text** (the dimensions, the title block's
+entries, the notes), the **labels** (the view titles, the title block's
+captions, the sheet's other captions) and the **warnings**. The presets set
+all five; a project from before opens as it drew, the labels the ink faded
+toward the paper.
+
+**A transparent paper.** *Transparent*, beside the paper's swatch, paints no
+background: the PDF, the SVG and the printer lay down only the lines and the
+text, for colored paper or a printer with white toner.
+
+**Smaller.** A title block entry too wide for its cell breaks once at a space.
+The hinge detail's two captions stay inside a narrow notes column.
+
+**The pantoscopic angle.** The control and the sheet's notes said *angle of
+side*; they say **pantoscopic angle** now, in the Draft panel, Preferences ▸
+Blueprint, the bench check and the notes. A tooltip and the guide that said
+*pantoscopic tilt* say *angle* too; tilt is the ophthalmic measure, relative to
+the gaze as worn, and the frame cannot know it. The saved keys are unchanged.
+
+### The same on Windows, macOS and Linux: fields, arrows, the wheel (2026-11-30)
+
+**A number is no longer hidden under its arrows.** On Windows 11 the two arrow
+buttons of a number field stand side by side, and GuildModel left room for
+one: about 22 pixels of every field's number ran under the up arrow, and a
+slider's field, whose number is set to the right, hid its *mm*. On a Mac the
+number was cut off beside the arrows instead (below). Linux showed neither.
+The arrows are GuildModel's own now: two stacked chevrons at the right of the
+field, drawn from the same rules and the same eight files as GuildDraw's, in
+the same place on Windows, macOS and Linux. A drop-down list has its chevron
+too. On Linux the arrows were small blank squares before.
+
+**A slider's field is as wide as its widest number.** The width is measured
+in the font the field is drawn in, with the room its arrows take, and measured
+again when the theme or the UI scale changes. It was counted in characters of
+another font before, with five characters allowed for the arrows. The sliders
+of one group share one field width, so their fields start and their sliders
+end on one line.
+
+**One style and one palette on every platform.** What the stylesheet does not
+draw, Qt drew with the platform's own style and colored from the platform's
+own palette: the Windows 11 style on Windows, the Mac style on a Mac, Fusion
+on Linux, and for colors whatever the desktop was set to. That decided more
+than looks: how large a field asks to be, where its arrows go, whether a
+form's fields stretch, a dialog's spacing. GuildModel now runs on Fusion on
+all three, with a palette built from its own light or dark theme, so scroll
+bars, disabled icons, a menu's check marks and the selection in a text field
+follow the theme and not the desktop. The Linux window is now the picture of
+the Windows and the Mac one. Selected text in a field is blue, the same blue
+as the wheel's cue (below). The title bar, the Mac's menu bar, the file
+dialogs and the order of OK and Cancel stay each platform's own.
+`QT_STYLE_OVERRIDE` in the environment still chooses another style.
+
+**One typeface on every platform.** The stylesheet named faces a computer
+might have, and each drew the first it found: Segoe UI on Windows, Helvetica
+Neue on a Mac, Noto Sans on the Linux the layouts were fitted on. GuildModel
+now carries Noto Sans, and DejaVu Sans for the symbols it lacks (▸ ⚠ □ ✓ →
+and eight more, which is where the Linux window took them from), unmodified,
+with their licenses, and names them first. It was measured against the
+alternatives for what this interface needs: its digits are all one width, so
+a value does not shift as the wheel or a slider turns it (Inter's are not,
+without a feature a stylesheet cannot ask for), it is hinted for a
+low-resolution Windows screen, and it is the width the layouts already fit.
+*Preferences ▸ Appearance ▸ Typeface ▸ This computer's own* gives the
+interface back to the system's faces. Only the interface's lettering changes;
+the blueprint's and the canvas's are as they were.
+
+**The text is the same size on all three.** GuildModel scaled its whole
+interface by the platform's font size against the design's 13 pixels: Windows,
+whose standard font is 12 pixels, got 12/13 of the design; a Mac got 4/3,
+because its points were converted as if they were Windows points, and the
+slider fields kept the widths of the smaller font, which is what cut their
+numbers off. A desktop at its platform's standard text size now draws the
+design as authored, 13 pixels, on Windows, macOS and Linux, as GuildDraw does.
+**On a Mac 2.3.2 is smaller than 2.3.1, and on Windows a little larger.** A
+desktop set to larger text still enlarges GuildModel in proportion, and
+*Preferences ▸ Appearance ▸ UI scale* sets any size: 125% is close to the
+Mac's old one.
+
+**The mouse wheel scrolls; it does not change a value it passes over.** A
+scroll down the Cut or the Machine tab changed whichever feed, depth or list
+the pointer crossed. The slider fields and the Worktable's fields were already
+kept from that, by taking the wheel only once they had focus; the plain number
+fields and the drop-down lists were not, and a field that had focus still took
+the wheel, so a value typed and entered ran away when the wheel was rolled to
+move on. One rule covers every tab, panel and dialog now:
+
+- Over a number field, a slider or a drop-down list, the wheel scrolls the
+  panel. A field no longer takes focus from the wheel either.
+- Click a number field or a slider, and the wheel turns that one value for as
+  long as the pointer stays on it. A held slider at the end of its travel
+  keeps the wheel and does not hand it to the panel.
+- **The field shows it.** A number field the wheel will turn takes a blue
+  outline, a slider a blue line under it.
+- Typing, clicking anywhere else, moving the pointer off the field, or
+  scrolling the panel gives the wheel back to the panel, and the cue goes. A
+  value typed and entered is safe from the wheel until the field is clicked
+  again.
+- A drop-down list is never changed by the wheel; its open list scrolls.
+
+**A delay, for whoever wants one:** *Preferences ▸ General ▸ Mouse wheel ▸
+Field select delay* puts a wait of up to three seconds between the click and
+the wheel, so that a click made by mistake, followed at once by a scroll,
+changes nothing. The blue line then grows along the foot of the field while
+it waits, and the wheel is the field's once the line is whole. It ships off
+(*No delay*): a clicked field has the wheel at once. The simulation's scrub
+bar and the turntable's speed follow the wheel directly, as before. GuildDraw
+2.3.1 carries the same rule, the same setting and the same cue.
+
+**A newer version, told without connecting.** GuildModel asks no server what
+the newest version is, and makes no connection for it: it knows the date of
+its own release. *Help ▸ Check for a Newer Version…* hands the fixed address
+guild.vision/software to the operating system for your browser (your version
+follows after a `#`, which a browser does not send to the server). A copy
+more than 45 days old says so in one line at the foot of the window, with
+*Open guild.vision/software*, *Later* (30 days) and *Don't remind me*; it
+tells the copy's age and claims no more. *Preferences ▸ General ▸ Prompts ▸
+Remind me to look for a newer version* turns it off or on. The date is
+`__release_date__` beside the version, set at every release; a test fails if
+any module of the program imports something that could connect.
+
+**Smaller.** The bar of a progress dialog is drawn in the theme's ink, as
+GuildDraw's is.
+
+## v2.3.1 — the worktable, sorted; STEPCRAFT on UCCNC
 
 ### STEPCRAFT machines on UCCNC, with the tool changer (2026-11-05)
 

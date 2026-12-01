@@ -457,20 +457,73 @@ def test_stylesheet_scales_its_px_font_sizes():
     assert theme.stylesheet(False, 1.0) == plain
 
 
-def test_typography_follows_the_platform_not_the_stylesheet(qapp):
-    """The stylesheet pins 139 `font-size` px values, so before this the app
-    looked identical on every desktop — Segoe UI 9, Cantarell 11 and Noto Sans
-    10 all rendered as the designer's 13 px. `desktop_font_scale` turns those
-    authored sizes into ratios so the platform's typography comes through.
+def test_typography_follows_the_desktop_not_the_stylesheet(qapp, monkeypatch):
+    """The stylesheet pins 139 `font-size` px values. `desktop_font_scale`
+    turns those authored sizes into ratios, so a maker who has set their
+    desktop's text larger gets a larger GuildModel: 13 pt on a Linux desktop,
+    whose standard is 10, draws the sheet at 1.3.
     """
     from guildmodel.gui import hidpi
 
-    qapp.setProperty("_guildmodel_base_font_size", None)
-    font = qapp.font()
-    font.setPointSizeF(13.0)                       # 13 pt == 17.33 px at 96 DPI
-    qapp.setFont(font)
-    assert hidpi.desktop_font_scale(qapp) == pytest.approx(
-        (13.0 * 96.0 / 72.0) / hidpi.DESIGN_BASE_PX, abs=1e-6)
+    before, cached = qapp.font(), qapp.property("_guildmodel_base_font_size")
+    try:
+        monkeypatch.setattr(hidpi.sys, "platform", "linux")
+        qapp.setProperty("_guildmodel_base_font_size", None)
+        font = qapp.font()
+        font.setPointSizeF(13.0)
+        qapp.setFont(font)
+        assert hidpi.desktop_font_scale(qapp) == pytest.approx(1.3)
+    finally:
+        qapp.setFont(before)
+        qapp.setProperty("_guildmodel_base_font_size", cached)
+
+
+@pytest.mark.parametrize("platform, standard_pt", [
+    ("linux", 10.0), ("win32", 9.0), ("darwin", 13.0)])
+def test_a_desktop_at_its_platforms_standard_size_draws_the_design_as_authored(
+        qapp, monkeypatch, platform, standard_pt):
+    """The same GuildModel on Windows, a Mac and Linux, and the same as
+    GuildDraw, which does not scale its sheet. Until 2026-11-30 the ratio was
+    taken against the design's 13 px: Windows (Segoe UI 9, which is 12 px) drew
+    the sheet at 12/13, Linux at 1.03, and a Mac at 4/3, since its points were
+    taken for 96 DPI points when a point is a pixel there. The Mac's 17 px text
+    sat in slider fields whose widths were counted from the 13 px font, and
+    their numbers were cut off beside the arrows.
+    """
+    from guildmodel.gui import hidpi
+    from guildmodel.gui.style import theme
+
+    before, cached = qapp.font(), qapp.property("_guildmodel_base_font_size")
+    try:
+        monkeypatch.setattr(hidpi.sys, "platform", platform)
+        font = qapp.font()
+        font.setFamily("Inter")                   # a named family, a real choice
+        qapp.setProperty("_guildmodel_base_font_size", None)
+        font.setPointSizeF(standard_pt)
+        qapp.setFont(font)
+        assert hidpi.platform_standard_pt() == standard_pt
+        assert hidpi.desktop_font_scale(qapp) == pytest.approx(1.0)
+        assert theme.stylesheet(False, hidpi.desktop_font_scale(qapp)) == \
+            theme.stylesheet(False)
+
+        # and a maker's larger text is still followed, in proportion
+        qapp.setProperty("_guildmodel_base_font_size", None)
+        font.setPointSizeF(standard_pt * 1.25)
+        qapp.setFont(font)
+        assert hidpi.desktop_font_scale(qapp) == pytest.approx(1.25)
+    finally:
+        qapp.setFont(before)
+        qapp.setProperty("_guildmodel_base_font_size", cached)
+
+
+def test_a_point_is_a_pixel_on_a_mac(monkeypatch):
+    """Qt's Cocoa plugin measures a point against 72 DPI, not 96."""
+    from guildmodel.gui import hidpi
+
+    monkeypatch.setattr(hidpi.sys, "platform", "darwin")
+    assert hidpi.px_per_pt() == 1.0
+    monkeypatch.setattr(hidpi.sys, "platform", "win32")
+    assert hidpi.px_per_pt() == pytest.approx(96.0 / 72.0)
 
 
 def test_qts_generic_fallback_is_not_mistaken_for_a_desktop_choice(qapp, monkeypatch):

@@ -64,8 +64,9 @@ def main() -> None:
     # which both need.
     scale = ui_scale(app.primaryScreen(), saved)
     apply_ui_scale(app, scale)
-    app.setStyleSheet(theme.stylesheet(saved["dark_mode"],
-                                       stylesheet_scale(app, saved)))
+    from guildmodel.gui.style import ui_font
+    theme.set_ui_font(ui_font.wants_bundled(saved.get(ui_font.PREF_KEY)))
+    theme.apply_look(app, saved["dark_mode"], stylesheet_scale(app, saved))
     # The one-scaler invariant's receipt (BUILDPLAN-NEW UI-0): the decision and
     # its reason, stashed for MainWindow's log pane so any wrong-size report is
     # diagnosable from the log alone (`--diag-display` prints the full table).
@@ -86,6 +87,7 @@ def main() -> None:
         win.setWindowIcon(icon)
     win.show()
     splash.finish(win)   # dismiss once the window is up
+    win._newer_version.start()   # the reminder by age; it asks no server
 
     # Open a file passed on the command line (e.g. double-clicking a .gmodel
     # via the installed file association).

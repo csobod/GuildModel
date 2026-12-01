@@ -271,12 +271,9 @@ def measure(asm: DraftAssembly) -> DraftMeasures:
 
     # ---- the side view
     for s in asm.ordered_sides():
-        add(f"side_{s.label}", f"Angle of side {s.label}", s.side_target_deg, unit="°",
+        add(f"side_{s.label}", f"Pantoscopic angle {s.label}", s.side_target_deg, unit="°",
             status=TARGET, view="side", note=f"hinge alone {s.side_from_hinge_deg:.1f}°; "
             f"butt cut {s.panto_cut_deg:.1f}°")
-    if R is not None:
-        add("as_worn", "Pantoscopic angle, as worn", R.side_target_deg, unit="°",
-            status=TARGET, view="side")
     tb = None
     for s in asm.ordered_sides():
         if s.temple is not None:

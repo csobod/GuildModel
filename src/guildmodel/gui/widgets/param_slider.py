@@ -33,19 +33,34 @@ desktops:
     ``WheelFocus``, which means an unlucky scroll down the panel silently
     rewrites whatever number happened to be under the pointer. They take focus
     on click or tab, and an unfocused wheel event goes to the scroll area.
-  * *Widths come from the font, not from pixels.* macOS renders the same panel
-    in a wider face than KDE does; a hard-coded spin-box width clips there.
+    Since 2.3.2 the application's wheel guard (`gui/wheel_guard`) asks more,
+    of every field: a click and a rest. This is what is left when a slider is
+    used where no guard is installed.
+  * *A field is as wide as its widest text plus what the style takes.* The
+    text is measured in the font the field is drawn in, which is the
+    stylesheet's and is not there until the field is polished; the frame and
+    the arrow buttons are asked of the style, which is the only thing that
+    knows them. Counting characters in the application's font came out short
+    wherever the two fonts differ (a Mac drew the sheet a third larger than
+    the font the width was counted in), and the five characters once allowed
+    for the buttons were less than Windows 11's pair takes. `field_width` is
+    the rule; it is measured again whenever the font or the style changes.
+  * *Sliders that share a parent share one field width*, the widest any of
+    them needs, so a form's fields and its sliders' ends line up.
   * *Typing does not fire until it is finished.* ``keyboardTracking`` is off, so
     entering "12.5" is one edit rather than the three the digits would make —
     each of which would otherwise start a model rebuild.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QMouseEvent
+import math
+import re
+
+from PySide6.QtCore import QEvent, QRect, Qt, Signal
+from PySide6.QtGui import QFontMetricsF, QMouseEvent
 from PySide6.QtWidgets import (QAbstractSpinBox, QDoubleSpinBox, QHBoxLayout,
                                QLabel, QSizePolicy, QSlider, QStyle,
-                               QStyleOptionSlider, QWidget)
+                               QStyleOptionSlider, QStyleOptionSpinBox, QWidget)
 
 #: Shown next to a value that sits outside its safe range. A character rather
 #: than a color, so it survives both themes and a monochrome display.
@@ -55,9 +70,47 @@ OUT_OF_RANGE_MARK = "⚠"
 #: the dock can be dragged small without the handle losing its travel.
 _MIN_SLIDER_CHARS = 8
 
-#: Extra character widths beyond the longest number the spin box can show.
-#: Covers the suffix's leading space, the up/down buttons, and the frame.
-_SPIN_PADDING_CHARS = 5
+#: What a `QLineEdit` keeps clear on each side of its text, and the room the
+#: text cursor takes at the end of it. Qt's own size hint allows the same.
+_LINE_EDIT_MARGIN = 2
+_CURSOR_ROOM = 2
+
+_DIGIT = re.compile(r"\d")
+
+
+def _widest_texts(spin: QAbstractSpinBox) -> list[str]:
+    """The longest things `spin` can show: its two ends, and the word that
+    stands for its minimum when it has one ("(constant)", "Flat")."""
+    texts = [spin.prefix() + spin.textFromValue(v) + spin.suffix()
+             for v in (spin.minimum(), spin.maximum())]
+    if spin.specialValueText():
+        texts.append(spin.specialValueText())
+    return texts
+
+
+def field_width(spin: QAbstractSpinBox) -> int:
+    """The width at which `spin` shows its widest text whole, on any desktop.
+
+    Two measurements, neither a guess. The text is measured in the font the
+    field is drawn in, after polishing, with every digit taken as the widest
+    digit of that font. What the field takes for its frame, its padding and its
+    arrow buttons is asked of the style: lay the field out at a trial width and
+    see how much of it the edit field is given.
+    """
+    spin.ensurePolished()
+    fm = QFontMetricsF(spin.font())
+    digit = max("0123456789", key=fm.horizontalAdvance)
+    text = max(fm.horizontalAdvance(_DIGIT.sub(digit, t))
+               for t in _widest_texts(spin))
+    opt = QStyleOptionSpinBox()
+    spin.initStyleOption(opt)
+    trial = 400
+    opt.rect = QRect(0, 0, trial, max(1, spin.sizeHint().height()))
+    edit = spin.style().subControlRect(
+        QStyle.ComplexControl.CC_SpinBox, opt,
+        QStyle.SubControl.SC_SpinBoxEditField, spin)
+    taken = trial - edit.width()
+    return math.ceil(text) + taken + 2 * _LINE_EDIT_MARGIN + _CURSOR_ROOM
 
 
 class _JumpSlider(QSlider):
@@ -128,11 +181,21 @@ class _JumpSlider(QSlider):
 
 
 class _QuietSpinBox(QDoubleSpinBox):
-    """A spin box that does not steal the wheel while the panel is scrolling."""
+    """A spin box that does not steal the wheel while the panel is scrolling,
+    and that says when the font or the style it is drawn in has changed."""
+
+    #: The stylesheet was applied or reloaded, or the font changed: whatever
+    #: was measured from this box has to be measured again.
+    metricsChanged = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self.metricsChanged.emit()
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         if not self.hasFocus():
@@ -181,6 +244,8 @@ class ParamSlider(QWidget):
         self._syncing = False
         self._dragging = False
         self._pressed_at = float(value)
+        self._natural = 0          # what this field needs; see `_share_width`
+        self._sizing = False
 
         self.spin = _QuietSpinBox()
         self.spin.setRange(float(min_), float(max_))
@@ -213,6 +278,7 @@ class ParamSlider(QWidget):
         row.addWidget(self.mark, 0)
         row.addWidget(self.spin, 0)
 
+        self.spin.metricsChanged.connect(self._size_children)
         self.spin.valueChanged.connect(self._on_spin)
         self.slider.valueChanged.connect(self._on_slider)
         self.slider.sliderPressed.connect(self._on_press)
@@ -222,26 +288,54 @@ class ParamSlider(QWidget):
     # ------------------------------------------------------------- geometry
 
     def _size_children(self) -> None:
-        """Width from font metrics, so the same panel fits on every desktop.
+        """Measure the field (`field_width`), then share the width.
 
         The special-value text counts: "(constant)" on the edge feature's taper
         is longer than any number that control can show, and sizing to the
         numbers alone clips the word that explains what the control is doing.
         """
-        fm = self.spin.fontMetrics()
-        em = max(1, fm.horizontalAdvance("0"))
-        widest = max(len(self.spin.textFromValue(self._hard[0])),
-                     len(self.spin.textFromValue(self._hard[1])))
-        chars = widest + len(self.spin.suffix()) + _SPIN_PADDING_CHARS
-        special = self.spin.specialValueText()
-        if special:
-            chars = max(chars, len(special) + _SPIN_PADDING_CHARS)
-        self.spin.setFixedWidth(em * chars)
-        self.slider.setMinimumWidth(em * _MIN_SLIDER_CHARS)
-        self.slider.setSizePolicy(QSizePolicy.Policy.Expanding,
-                                  QSizePolicy.Policy.Fixed)
-        self.spin.setSizePolicy(QSizePolicy.Policy.Fixed,
-                                QSizePolicy.Policy.Fixed)
+        if self._sizing:           # polishing the box inside `field_width`
+            return                 # changes its font, which lands back here
+        self._sizing = True
+        try:
+            self._natural = field_width(self.spin)
+            em = max(1, round(QFontMetricsF(self.spin.font())
+                              .horizontalAdvance("0")))
+            self.slider.setMinimumWidth(em * _MIN_SLIDER_CHARS)
+            self.slider.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                      QSizePolicy.Policy.Fixed)
+            self.spin.setSizePolicy(QSizePolicy.Policy.Fixed,
+                                    QSizePolicy.Policy.Fixed)
+        finally:
+            self._sizing = False
+        self._share_width()
+
+    def natural_field_width(self) -> int:
+        """What this field needs for its own widest text. The width it is
+        given can be more: see `_share_width`."""
+        return self._natural
+
+    def _share_width(self) -> None:
+        """Give every slider under this one's parent the widest field any of
+        them needs.
+
+        Left to itself each field is as wide as its own range, and a form's
+        fields then start, and its sliders end, at a different place on every
+        row. The fields of one form are one column. A hidden row still counts,
+        so showing it does not move the others.
+        """
+        parent = self.parentWidget()
+        column = ([self] if parent is None else
+                  [w for w in parent.children() if isinstance(w, ParamSlider)])
+        width = max(w._natural for w in column)
+        for w in column:
+            if w.spin.minimumWidth() != width or w.spin.maximumWidth() != width:
+                w.spin.setFixedWidth(width)
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ParentChange:
+            self._share_width()
 
     def _apply_slider_range(self) -> None:
         """Narrowing the travel must not move the value.

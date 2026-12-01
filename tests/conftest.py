@@ -112,6 +112,24 @@ def _destroy_windows():
 
 
 @pytest.fixture(autouse=True)
+def _the_programs_base_style():
+    """Fusion under every widget, as `gui.style.look` gives the program on
+    every platform, so a Windows or a Mac runner tests the widgets a maker
+    there is given and not the ones that platform's own style would draw."""
+    import sys
+
+    if "PySide6.QtWidgets" in sys.modules:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        if app is not None:
+            from guildmodel.gui.style import look
+
+            look.use_fusion(app)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _collect_garbage():
     """Collect reference cycles after every test.
 

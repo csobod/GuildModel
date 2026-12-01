@@ -914,27 +914,32 @@ def test_the_panel_is_quiet_iconed_and_folds_the_screws(tmp_path, monkeypatch):
     win._on_show_worktable()
     win._on_load_default_bed()
 
-    # a wheel over an unfocused field changes nothing; a focused one takes it
+    # a wheel over a field that is not held changes nothing and goes on to the
+    # panel; clicked and left to rest, the field takes it (gui/wheel_guard)
+    from PySide6.QtTest import QTest
     spin = win._bed_holddown_spin
     before = spin.value()
-    spin.clearFocus()
+    win.show()
+    QApplication.processEvents()
+    now = [100.0]
+    win._wheel_guard.clock = lambda: now[0]
 
     def wheel():
-        ev = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120),
+        ev = QWheelEvent(QPointF(5, 5), QPointF(spin.mapToGlobal(QPoint(5, 5))),
+                         QPoint(0, 0), QPoint(0, 120),
                          Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
                          Qt.ScrollPhase.NoScrollPhase, False)
         QApplication.sendEvent(spin, ev)
         return ev
 
-    ev = wheel()
-    assert spin.value() == before and not ev.isAccepted()
+    spin.setFocus()                                  # focus alone is not a hold
+    wheel()
+    assert spin.value() == before
     assert spin.focusPolicy() == Qt.FocusPolicy.StrongFocus
-    win.show()
-    spin.setFocus()
-    QApplication.processEvents()
-    if spin.hasFocus():
-        wheel()
-        assert spin.value() == pytest.approx(before + spin.singleStep())
+    QTest.mouseClick(spin.lineEdit(), Qt.MouseButton.LeftButton)
+    now[0] += 5.0
+    wheel()
+    assert spin.value() == pytest.approx(before + spin.singleStep())
 
     # icons on every button that has one, in both themes
     names = {name for _btn, name in win._wt_icon_buttons}

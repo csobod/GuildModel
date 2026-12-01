@@ -75,7 +75,7 @@ creases start at the bridge's top edge and converge toward the nose;
 thickness is preserved and volume is not (the posterior sits on the concave
 side and is compressed a few percent, and for a preview and a printed
 stand-in this is the right trade, stated so nobody measures a formed volume
-and calls it a defect); pantoscopic tilt is the angle between front and
+and calls it a defect); the pantoscopic angle is the angle between front and
 temples, not a deformation of the front, so it is not modelled.
 """
 from __future__ import annotations

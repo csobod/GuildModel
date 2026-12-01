@@ -6,12 +6,18 @@ at a scale. `gui.draft_render` paints a sheet on any QPainter and
 `dxf_out` writes it for the factory's CAD; both walk the same model, so the
 PDF and the DXF say the same thing.
 
-Sheet 1 is the dimensioned assembly after forming: the plan, the front and
+Sheet 1 is the dimensioned assembly after forming: the top, the front and
 the side view stacked down the page in third-angle projection by default
 (first on request), the hinge detail (reference only), the notes with the
 tolerance table and the checks, and the ISO 7200 title block. Sheet 2 is
-the 1:1 alignment template: the plan of the open frame with the tip
-targets, and the tip-bend profile.
+the 1:1 alignment template: the top view of the open frame with the tip
+targets, dotted under it the frame before forming (the flat front and the
+temples straight at the splay forming takes back, the guide for temple
+marriage), and the tip-bend profile.
+
+The views are placed by what they draw, the frame's center line on the
+center of the page, or of the pane the notes leave, and spaced evenly down
+the room there is (`_stack`, `_place_stack`).
 
 Each view is an edge rendering of the formed solid with hidden lines
 removed (`hidden.py`, a depth buffer of the scene; the maker's reading of
@@ -30,7 +36,7 @@ import numpy as np
 
 from guildmodel.core.project.schema import STANDARD_SCALES, BlueprintSettings
 
-from .assembly import DraftAssembly, folded_basis, front_silhouette, rotation
+from .assembly import DraftAssembly, clip_ring, folded_basis, front_silhouette, rotation
 from .hinges import hinge_detail
 from .measure import DraftMeasures
 
@@ -38,14 +44,21 @@ __all__ = ["Fill", "Placed", "Sheet", "Stroke", "Text", "View", "compose_sheets"
            "page_size", "projection_symbol", "set_lettering"]
 
 MARGIN_MM = 10.0
-TITLE_H_MM = 28.0
-GAP_MM = 8.0
+TITLE_H_MM = 24.0
+#: The least clear paper between the border and what is placed inside it.
+PAD_MM = 2.0
+#: The least gap between stacked views, paper mm; the room left over is
+#: shared out evenly, up to `SPREAD_MAX_MM` a slot.
+GAP_MM = 5.0
+SPREAD_MAX_MM = 30.0
 RULER_STRIP_MM = 14.0
 #: Text sizes, the font's em height in mm.
 DIM_TEXT = 2.6
 LABEL_TEXT = 3.4
 SMALL_TEXT = 2.2
-TITLE_TEXT = 5.0
+VIEW_TITLE_TEXT = 3.8
+#: The row a view's title takes when its corner of the view is not free.
+VIEW_TITLE_ROW = VIEW_TITLE_TEXT + 1.6
 #: An average glyph's advance as a fraction of the em, for the layout's
 #: estimate of a text's width; `compose_sheets` sets it from the settings,
 #: where the window has measured the chosen font.
@@ -197,6 +210,7 @@ class Sheet:
     fills: list = field(default_factory=list)
     texts: list = field(default_factory=list)
     clipped: bool = False                            # a 1:1 piece larger than the page
+    preform_cut: bool = False                        # the frame before forming, cut at the border
     scale: float = 1.0
 
     def line(self, x0, y0, x1, y1, style="thin") -> None:
@@ -534,7 +548,7 @@ def _folded_rings(asm: DraftAssembly) -> list:
 
 def _front_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
                 with_dims: bool = True, k: float = 1.0) -> View:
-    v = View("front", "FRONT VIEW")
+    v = View("front", "FRONT")
     proj = _front_proj()
     pm = lambda mm: mm / k      # noqa: E731  paper mm -> view mm
     # the temples are left out of the front view: seen end-on they only
@@ -566,9 +580,9 @@ def _front_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSetting
     if d is not None and len(boxes) == 2:
         r, l = boxes[1.0], boxes[-1.0]
         yb = max(r[3], l[3])
-        linear_dim(v, (r[2], yb), (l[0], yb), pm(5.0) + (y1 - yb), tagged(d),
+        linear_dim(v, (r[2], yb), (l[0], yb), pm(4.5) + (y1 - yb), tagged(d),
                    along=(1.0, 0.0), k=k)
-        top = y1 + pm(5.0)
+        top = y1 + pm(4.5)
     d = m.get("front_width")
     if d is not None and not settings.view_top:
         linear_dim(v, (x0, y1), (x1, y1), (top - y1) + pm(7.0), tagged(d), along=(1.0, 0.0), k=k)
@@ -580,15 +594,15 @@ def _front_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSetting
         label = tagged(d) + (f"  ({d.note})" if d.note else "")
         # too wide for a lens at 1:2: the value goes out the temporal side,
         # clear of the boxed-center line from the other lens
-        linear_dim(v, (bx0, by0), (bx1, by0), -(by0 - y0 + pm(6.0)), label, k=k,
+        linear_dim(v, (bx0, by0), (bx1, by0), -(by0 - y0 + pm(5.0)), label, k=k,
                    outside="start")
-        bottom = y0 - pm(6.0)
+        bottom = y0 - pm(5.0)
     d = m.get("bcd")
     if d is not None and len(boxes) == 2:
         r, l = boxes[1.0], boxes[-1.0]
         cr, cl = 0.5 * (r[0] + r[2]), 0.5 * (l[0] + l[2])
         yc = 0.5 * (r[1] + r[3])
-        linear_dim(v, (cr, yc), (cl, yc), -(yc - bottom + pm(7.0)), tagged(d),
+        linear_dim(v, (cr, yc), (cl, yc), -(yc - bottom + pm(5.5)), tagged(d),
                    along=(1.0, 0.0), k=k)
     # B at the left
     d = m.get("b")
@@ -621,7 +635,7 @@ def _front_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSetting
 
 def _plan_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
                with_dims: bool = True, targets: bool = False, k: float = 1.0) -> View:
-    v = View("plan", "PLAN")
+    v = View("plan", "TOP")
     proj = _plan_proj(settings.projection)
     pm = lambda mm: mm / k      # noqa: E731
     up = -1.0 if settings.projection == "first" else 1.0     # the temples run this way
@@ -661,7 +675,7 @@ def _plan_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings
     d = m.get("front_width")
     if d is not None:
         xa, xb = float(pts_front[:, 0].min()), float(pts_front[:, 0].max())
-        linear_dim(v, (xa, front_side), (xb, front_side), -up * pm(7.0),
+        linear_dim(v, (xa, front_side), (xb, front_side), -up * pm(6.0),
                    tagged(d), along=(1.0, 0.0), k=k)
     d = m.get("frontal_width")
     if d is not None and R is not None and L is not None:
@@ -711,11 +725,18 @@ def _plan_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings
     d = m.get("base_curve")
     if d is not None:
         pts = np.concatenate([proj(r) for r in asm.outline_rings])
-        i = int(np.argmin(np.abs(pts[:, 0])))
-        bx, by = float(pts[i][0]), float(pts[i][1])
         note = (f"Base {asm.forming.base_curve * 100:.0f} [T]" if asm.forming.base_curve > 0
                 else "flat [T]")
-        leader(v, (bx + pm(10.0), by), (bx + pm(18.0), by - up * pm(14.0)), note, k=k)
+        # in the wedge the curve leaves above the overall width's line,
+        # toward the endpiece: inside the view, so it costs the page nothing
+        text_w = _GLYPH_W * (DIM_TEXT / k) * len(note)
+        tx = float(pts[:, 0].max()) - pm(6.8) - text_w
+        ax = tx - pm(7.0)
+        near_x = pts[np.abs(pts[:, 0] - ax) < max(pm(1.5), 2.0)]
+        if len(near_x) == 0:
+            near_x = pts
+        ay = float(near_x[:, 1].min()) if up > 0 else float(near_x[:, 1].max())
+        leader(v, (ax, ay), (tx, front_side - up * pm(2.6)), note, k=k)
     for s in asm.ordered_sides():
         if s.temple is None or abs(s.splay_target_deg) < 0.05:
             continue
@@ -738,8 +759,8 @@ def _side_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings
     near = asm.left if asm.left is not None else asm.right
     far = asm.right if near is asm.left else asm.left
     alpha = float(asm.forming.pantoscopic_tilt_deg)
-    v = View("side", "SIDE VIEW" + (f" ({'left' if near is not None and near.lateral < 0 else 'right'} temple)"
-                                   if near is not None else ""))
+    v = View("side", "SIDE" + (f" ({'left' if near is not None and near.lateral < 0 else 'right'} temple)"
+                               if near is not None else ""))
     proj = _side_proj(alpha)
     pm = lambda mm: mm / k      # noqa: E731
     solid = _draw_solid(v, asm, f"side:{alpha:.3f}", _side_proj3(alpha))
@@ -782,7 +803,7 @@ def _side_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings
         top_i, bot_i = int(np.argmax(front_pts[:, 1])), int(np.argmin(front_pts[:, 1]))
         ptop, pbot = front_pts[top_i], front_pts[bot_i]
         chord = math.degrees(math.atan2(ptop[1] - pbot[1], ptop[0] - pbot[0]))
-        ext = pm(14.0)
+        ext = pm(12.0)
         v.add([(pbot[0], pbot[1]), (pbot[0], pbot[1] - ext)], "center")
         dx, dy = math.cos(math.radians(chord)), math.sin(math.radians(chord))
         v.add([(ptop[0], ptop[1]), (pbot[0] - dx * ext, pbot[1] - dy * ext)], "center")
@@ -791,12 +812,12 @@ def _side_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings
         if hi2 - lo2 > 180.0:
             lo2, hi2 = hi2, lo2 + 360.0
         if hi2 - lo2 > 0.3:
-            angular_dim(v, pbot, pm(11.0), lo2, hi2, tagged(d), label_radius=pm(14.0),
+            angular_dim(v, pbot, pm(9.5), lo2, hi2, tagged(d), label_radius=pm(12.5),
                         legs=False, k=k, label_angle=345.0)
     # along the temple: the length to bend, from the hinge to the ear point
     d = m.get("length_to_bend")
     if d is not None:
-        above = y1 - max(a[1], ear[1]) + pm(8.0)
+        above = y1 - max(a[1], ear[1]) + pm(5.5)
         linear_dim(v, (a[0], a[1]), (ear[0], a[1]), above, tagged(d), along=(1.0, 0.0), k=k)
     d = m.get("drop")
     if d is not None and bend.applies:
@@ -877,8 +898,11 @@ def _hinge_view(asm: DraftAssembly, k: float = 1.0) -> View | None:
     el_xs = [p[0] for ring in el["visible"] for p in ring]
     pl_xs = [p[0] for ring in pl["visible"] + pl["center"] for p in ring]
     shift = ((max(el_xs) if el_xs else 0.0) - (min(pl_xs) if pl_xs else 0.0)) + pm(10.0)
-    # the captions under the two views must not run into each other
-    caption_w = _GLYPH_W * (SMALL_TEXT / k) * len("opened flat, seen from behind") + pm(4.0)
+    # the captions under the two views must not run into each other; small
+    # enough to share a 56 mm column
+    captions = ("opened flat, from behind", "from above, at the stop")
+    caption_size = 0.85 * SMALL_TEXT / k
+    caption_w = _GLYPH_W * caption_size * len(captions[0]) + pm(4.0)
     shift = max(shift, (min(el_xs) if el_xs else 0.0) + caption_w - (min(pl_xs) if pl_xs else 0.0))
     for key, style in (("visible", "visible"), ("hidden", "hidden"), ("center", "center")):
         for ring in el[key]:
@@ -891,8 +915,8 @@ def _hinge_view(asm: DraftAssembly, k: float = 1.0) -> View | None:
     for x, y, t in pl["labels"]:
         v.text(x + shift, y, t, SMALL_TEXT / k, align="center")
     x0, y0, x1, y1 = v.bbox()
-    v.text(x0, y1 + pm(1.5), "opened flat, seen from behind", SMALL_TEXT / k, style="muted")
-    v.text(x0 + shift, y1 + pm(1.5), "from above, at the stop", SMALL_TEXT / k, style="muted")
+    v.text(x0, y1 + pm(1.5), captions[0], caption_size, style="muted")
+    v.text(x0 + shift, y1 + pm(1.5), captions[1], caption_size, style="muted")
     return v
 
 
@@ -918,6 +942,16 @@ def projection_symbol(sheet: Sheet, x: float, y: float, projection: str, h: floa
 
 
 # ------------------------------------------------------------------ the pages
+
+def _cell_lines(text: str, width_mm: float, size: float) -> list:
+    """A title block entry for its cell: as written, or broken once at the
+    space nearest its middle when it is wider than the cell."""
+    if _GLYPH_W * size * len(text) <= width_mm or " " not in text:
+        return [text]
+    middle = 0.5 * len(text)
+    i = min((n for n, ch in enumerate(text) if ch == " "), key=lambda n: abs(n - middle))
+    return [text[:i], text[i + 1:]]
+
 
 def _title_block(sheet: Sheet, settings: BlueprintSettings, fields: dict,
                  x0: float, y0: float, x1: float, y1: float) -> None:
@@ -946,9 +980,11 @@ def _title_block(sheet: Sheet, settings: BlueprintSettings, fields: dict,
                 sheet.line(x, ya, x, yb, "thin")
             sheet.text(x + 1.2, ya + 1.0, label, SMALL_TEXT * 0.85, style="muted")
             size = LABEL_TEXT if label == "Title" else DIM_TEXT
-            sheet.text(x + 1.2, ya + 4.6, value, size, style="bold" if label == "Title" else "normal")
+            for n, line in enumerate(_cell_lines(value, cw - 2.4, size)):
+                sheet.text(x + 1.2, ya + 4.4 + n * 1.15 * size, line, size,
+                           style="bold" if label == "Title" else "normal")
             x += cw
-    projection_symbol(sheet, x1 - 15.0, ymid + 6.5, settings.projection, 5.5)
+    projection_symbol(sheet, x1 - 15.0, ymid + 4.8, settings.projection, 5.5)
 
 
 def _notes_views(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
@@ -1015,7 +1051,7 @@ def _notes_views(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettin
         if d is not None:
             c.wrapped(f"{d.label}: {tagged(d)}")
     for s_ in asm.ordered_sides():
-        c.wrapped(f"Side {s_.label}: angle of side {s_.side_target_deg:.1f}° (hinge alone "
+        c.wrapped(f"Side {s_.label}: pantoscopic angle {s_.side_target_deg:.1f}° (hinge alone "
                   f"{s_.side_from_hinge_deg:.1f}°), butt cut {s_.panto_cut_deg:.1f}°; splay "
                   f"{s_.splay_target_deg:.1f}° (hinge alone {s_.splay_from_hinge_deg:.1f}°), "
                   f"butt cut {s_.splay_cut_deg:.1f}°; pocket angle for the target "
@@ -1085,64 +1121,156 @@ def _stack_order(projection: str) -> tuple:
     return ("plan", "front", "side") if projection == "third" else ("side", "front", "plan")
 
 
-def _stack_size(views: dict, k: float, gap: float, projection: str) -> tuple[float, float, float, float]:
-    """(width, height, left extent, right extent) of the stacked views at
-    scale k, paper mm; the plan and the front share their center line, the
-    side view sits with its left edge at the front's."""
+def _drawing_box(v: View) -> tuple[float, float, float, float]:
+    """The box of what a view draws, its dimensions and center lines left
+    out: what the eye centers on a page."""
+    xs, ys = [], []
+    for st in v.strokes:
+        if st.style in ("visible", "hidden", "heavy"):
+            xs.extend(p[0] for p in st.pts)
+            ys.extend(p[1] for p in st.pts)
+    if not xs:
+        return v.bbox()
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _rect_free(v: View, x0: float, y0: float, x1: float, y1: float) -> bool:
+    """Nothing of the view lies in this rectangle of its coordinates."""
+    from shapely.geometry import LineString, box
+    from shapely.prepared import prep
+
+    area = prep(box(x0, y0, x1, y1))
+    for st in v.strokes:
+        pts = st.pts + [st.pts[0]] if st.closed else st.pts
+        if len(pts) >= 2 and area.intersects(LineString(pts)):
+            return False
+    for f in v.fills:
+        if len(f.pts) >= 2 and area.intersects(LineString(f.pts)):
+            return False
+    for t in v.texts:
+        a0, b0, a1, b1 = _text_box(t)
+        if a0 <= x1 and a1 >= x0 and b0 <= y1 and b1 >= y0:
+            return False
+    return True
+
+
+@dataclass
+class _Stacked:
+    """One view in the stack: where its box's left lands across the pane,
+    from the pane's center; its height on paper; the row its title takes
+    above it (0 when the title sits in a free corner of the view)."""
+    view: View
+    box: tuple
+    x: float
+    height: float
+    rise: float = 0.0
+
+
+@dataclass
+class _Stack:
+    """The stacked views at one scale."""
+    k: float
+    items: list                 # top to bottom
+    width: float                # the pane's width they need
+    height: float               # with the least gaps and the titles' rows
+    title_x: float              # the titles' common left, from the pane's center
+
+
+def _landing(left: float, width: float, half: float) -> float:
+    """Where a box of `width` wanting its left edge at `left` lands in a
+    pane ±`half`: moved as little as will keep it inside, centered when
+    it is wider than the pane."""
+    if width >= 2.0 * half:
+        return -0.5 * width
+    return min(max(left, -half), half - width)
+
+
+def _stack(views: dict, k: float, projection: str, pane_w: float) -> _Stack:
+    """The views stacked for a pane `pane_w` wide: the top and the front on
+    the frame's center line, the side view on its own center, each centered
+    on the pane by what it draws and moved only as far as the pane asks;
+    the titles flush left with the stack, each in its view's top corner if
+    that is free, else on a row of its own."""
     order = [key for key in _stack_order(projection) if key in views]
-    if not order:
-        return 0.0, 0.0, 0.0, 0.0
     boxes = {key: views[key].bbox() for key in order}
-    left = right = 0.0
-    for key in order:
-        b = boxes[key]
-        if key in ("plan", "front"):
-            left, right = max(left, -b[0] * k), max(right, b[2] * k)
-    front_left = -boxes["front"][0] * k if "front" in boxes else left
-    if "side" in boxes:
+    half = 0.5 * pane_w
+    items = []
+    widths = []
+    group = [key for key in order if key in ("plan", "front")]
+    x_of = {}
+    if group:
+        ub0 = min(boxes[key][0] for key in group) * k
+        ub1 = max(boxes[key][2] for key in group) * k
+        drawn = [_drawing_box(views[key]) for key in group]
+        center = 0.5 * (min(d[0] for d in drawn) + max(d[2] for d in drawn)) * k
+        left = _landing(ub0 - center, ub1 - ub0, half)
+        line = left - ub0                    # the frame's center line
+        widths.append(ub1 - ub0)
+        for key in group:
+            x_of[key] = line + boxes[key][0] * k
+    if "side" in order:
         b = boxes["side"]
-        right = max(right, (b[2] - b[0]) * k - front_left)
-    h = sum((boxes[key][3] - boxes[key][1]) * k for key in order) + gap * (len(order) - 1)
-    return left + right, h, left, right
-
-
-def _place_stack(sheet: Sheet, views: dict, k: float, gap: float, projection: str,
-                 x: float, y: float) -> float:
-    """Place the stack with its left extent at x and its top at y; returns
-    the bottom."""
-    order = [key for key in _stack_order(projection) if key in views]
-    boxes = {key: views[key].bbox() for key in order}
-    _w, _h, left, _right = _stack_size(views, k, gap, projection)
-    x_center = x + left
-    front_left = x_center - (boxes["front"][0] * k if "front" in boxes else 0.0) \
-        if "front" in boxes else x
-    yy = y
+        d = _drawing_box(views["side"])
+        width = (b[2] - b[0]) * k
+        x_of["side"] = _landing((b[0] - 0.5 * (d[0] + d[2])) * k, width, half)
+        widths.append(width)
     for key in order:
         b = boxes[key]
-        if key == "side":
-            px = x_center + boxes["front"][0] * k if "front" in boxes else x
-        else:
-            px = x_center + b[0] * k
-        sheet.place(views[key], px, yy, k)
-        yy += (b[3] - b[1]) * k + gap
-    return yy - gap
+        items.append(_Stacked(views[key], b, x_of[key], (b[3] - b[1]) * k))
+    title_x = min((i.x for i in items), default=0.0)
+    for item in items:
+        tw = _GLYPH_W * VIEW_TITLE_TEXT * len(item.view.title)
+        b = item.box
+        rx0 = b[0] + (title_x - item.x - 1.0) / k
+        rx1 = rx0 + (tw + 2.0) / k
+        free = _rect_free(item.view, rx0, b[3] - (VIEW_TITLE_TEXT + 1.0) / k, rx1, b[3] + 1.0 / k)
+        item.rise = 0.0 if free else VIEW_TITLE_ROW
+    height = sum(i.height + i.rise for i in items) + GAP_MM * max(len(items) - 1, 0)
+    return _Stack(k, items, max(widths, default=0.0), height, title_x)
 
 
-def _fit_stack(asm, m, settings, avail_w: float, avail_h: float, gap: float):
+def _place_stack(sheet: Sheet, stack: _Stack, x0: float, y0: float, x1: float, y1: float,
+                 *, spread: bool = True) -> float:
+    """Land the stack in the pane; with `spread` the height left over is
+    shared evenly above, between and below the views. Returns the bottom."""
+    n = len(stack.items)
+    cx = 0.5 * (x0 + x1)
+    slack = max(0.0, (y1 - y0) - stack.height)
+    slot = min(slack / (n + 1), SPREAD_MAX_MM) if spread and n else 0.0
+    y = y0 + slot + (0.5 * (slack - (n + 1) * slot) if spread else 0.0)
+    gap = GAP_MM + slot
+    for item in stack.items:
+        y += item.rise
+        sheet.place(item.view, cx + item.x, y, stack.k)
+        sheet.text(cx + stack.title_x, y - item.rise, item.view.title, VIEW_TITLE_TEXT,
+                   style="muted")
+        y += item.height + gap
+    return y - gap
+
+
+def _fit_stack(asm, m, settings, avail_w: float, avail_h: float, pane_for=None) -> _Stack:
     """The largest standard scale the stacked, dimensioned views fit at, or
-    the one requested; returns (k, views)."""
+    the one requested. `pane_for`, given the views' width, says the pane
+    they will land in (the notes column takes the rest), so the fit is
+    judged where they end up."""
     candidates = [settings.scale] if settings.scale > 0 else list(STANDARD_SCALES)
-    views = None
+    stack = None
     for k in candidates:
         views = _views_at(asm, m, settings, k, True)
-        w, h, _l, _r = _stack_size(views, k, gap, settings.projection)
-        if w <= avail_w + 1e-9 and h <= avail_h + 1e-9:
-            return k, views
-    return candidates[-1], views
+        stack = _stack(views, k, settings.projection, avail_w)
+        if stack.width > avail_w + 1e-9:
+            continue
+        if pane_for is not None:
+            stack = _stack(views, k, settings.projection, pane_for(stack.width))
+        if stack.height <= avail_h + 1e-9:
+            return stack
+    return stack
 
 
-#: The narrowest column the notes are put beside the views in, paper mm.
+#: The notes column beside the views, paper mm: its least width (narrower,
+#: the notes go below) and its most (past it the room goes to the views).
 _COLUMN_MIN_MM = 56.0
+_COLUMN_MAX_MM = 100.0
 
 
 def compose_sheet1(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
@@ -1158,33 +1286,41 @@ def compose_sheet1(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSett
         sheet.rect(x0, y0, x1, y1, "border")
     tb_w = min(180.0, x1 - x0)
     tb_y0 = y1 - TITLE_H_MM
-    area_y1 = tb_y0 - 4.0
-    inner_w = x1 - x0 - 4.0
-    avail_h = area_y1 - y0 - 4.0
+    pane_x0, pane_x1 = x0 + PAD_MM, x1 - PAD_MM
+    pane_y0, pane_y1 = y0 + PAD_MM, tb_y0 - PAD_MM - 1.0
+    inner_w = pane_x1 - pane_x0
+    avail_h = pane_y1 - pane_y0
+
+    def column_width(views_w: float) -> float:
+        """The notes column beside views this wide: what they leave, to
+        its most; 0 when too little is left and the notes go below them."""
+        if not column:
+            return 0.0
+        width = min(inner_w - views_w - 6.0, _COLUMN_MAX_MM)
+        return width if width >= _COLUMN_MIN_MM else 0.0
+
+    def views_pane(views_w: float) -> float:
+        width = column_width(views_w)
+        return inner_w - (width + 6.0 if width else 0.0)
+
     # the views first, leaving the column its least when there is one
-    k, views = _fit_stack(asm, m, settings, inner_w - (_COLUMN_MIN_MM + 6.0 if column else 0.0),
-                          avail_h, GAP_MM)
+    stack = _fit_stack(asm, m, settings, inner_w - (_COLUMN_MIN_MM + 6.0 if column else 0.0),
+                       avail_h, views_pane)
+    k = stack.k
     sheet.scale = k
-    sw, sh, _l, _r = _stack_size(views, k, GAP_MM, settings.projection)
-    # the column takes what the views leave; the views are centered in the
-    # rest when the page is wider than the stack and the column together
-    col_w = (x1 - 2.0 - (x0 + 2.0 + sw + 6.0)) if column else 0.0
-    if column and col_w < _COLUMN_MIN_MM:
-        col_w = 0.0                    # no room beside: the notes go below
-    stack_x = x0 + 2.0 + (0.0 if column and col_w else 0.5 * max(0.0, inner_w - sw))
-    stack_y = y0 + 2.0 + 0.5 * max(0.0, avail_h - sh) * (0.0 if column else 1.0)
-    bottom = _place_stack(sheet, views, k, GAP_MM, settings.projection, stack_x, stack_y)
-    for p in sheet.placed:
-        sheet.text(p.x, p.y + p.height + 1.5, p.view.title, SMALL_TEXT, style="muted")
-    if sh > avail_h + 1e-6 or sw > inner_w + 1e-6:
+    col_w = column_width(stack.width)
+    views_x1 = pane_x0 + views_pane(stack.width)
+    bottom = _place_stack(sheet, stack, pane_x0, pane_y0, views_x1, pane_y1,
+                          spread=not (column and not col_w))
+    if stack.height > avail_h + 1e-6 or stack.width > inner_w + 1e-6:
         sheet.clipped = True
     temples = _temples_view(asm, 1.0)
     if column:
         if col_w:
-            rx, ry, rw, r_bottom = x1 - 2.0 - col_w, y0 + 2.0, col_w, tb_y0 - 3.0
+            rx, ry, rw, r_bottom = x1 - PAD_MM - col_w, y0 + PAD_MM, col_w, tb_y0 - 3.0
             sheet.line(rx - 3.0, y0, rx - 3.0, tb_y0, "thin")
         else:
-            rx, ry, rw, r_bottom = x0 + 2.0, bottom + 8.0, inner_w, tb_y0 - 3.0
+            rx, ry, rw, r_bottom = pane_x0, bottom + 8.0, inner_w, tb_y0 - 3.0
         notes = tables = None
         if settings.view_notes:
             notes, tables = _notes_views(asm, m, settings, fields.get("material", ""), rw)
@@ -1231,19 +1367,21 @@ def _place_column(sheet: Sheet, items: list, x: float, y: float, w: float, botto
         else:
             k = min(1.0, (w - 2.0) / max(vw, 1e-6))
         sizes.append((v, k, vw * k, vh * k))
-    title_h = 4.0
+    title_h = VIEW_TITLE_ROW
     gap = 5.0
 
     def total(scale_all: float, keep_temples: bool):
-        return sum((vh + title_h + gap) * scale_all for v, _k, _vw, vh in sizes
-                   if keep_temples or v.key != "temples")
+        # a title's row does not shrink with what it heads
+        return sum((vh + gap) * scale_all + (title_h if v.key in ("hinge", "temples") else 0.0)
+                   for v, _k, _vw, vh in sizes if keep_temples or v.key != "temples")
 
     avail = bottom - y
     shrink, keep = 1.0, True
     if total(1.0, True) > avail:
         keep = False
         if total(1.0, False) > avail:
-            shrink = max(0.55, avail / max(total(1.0, False), 1e-6))
+            fixed = sum(title_h for v, _k, _vw, _vh in sizes if v.key == "hinge")
+            shrink = max(0.55, (avail - fixed) / max(total(1.0, False) - fixed, 1e-6))
             if total(shrink, False) > avail + 1e-6:
                 sheet.clipped = True       # into the title block even so
     yy = y
@@ -1252,8 +1390,8 @@ def _place_column(sheet: Sheet, items: list, x: float, y: float, w: float, botto
             continue
         kk = k * shrink
         if v.key in ("hinge", "temples"):
-            sheet.text(x, yy, v.title, SMALL_TEXT, style="muted")
-            yy += title_h * shrink
+            sheet.text(x, yy, v.title, VIEW_TITLE_TEXT, style="muted")
+            yy += title_h
         px = x + (0.5 * (w - vw * shrink) if v.key in ("hinge", "temples") else 0.0)
         p = sheet.place(v, px, yy, kk)
         if v.key == "hinge":
@@ -1274,24 +1412,70 @@ def _ruler(sheet: Sheet, x: float, y: float, length: float) -> None:
         mm += 10
 
 
+def _preform_ghost(asm: DraftAssembly, settings: BlueprintSettings) -> tuple[list, dict]:
+    """The frame as it is cut and hinged, before any forming, in the plan's
+    view coordinates: the front flat and each temple straight, opened to
+    the splay forming takes back (the target plus the endpiece's turn, the
+    butt's cut). (closed rings (N, 2), {side label: splay}); nothing for a
+    flat frame or one without temples."""
+    if asm.forming.is_flat:
+        return [], {}
+    proj = _plan_proj(settings.projection)
+    rings, splays = [], {}
+    for s in asm.ordered_sides():
+        if s.temple is None:
+            continue
+        X = rotation("y", s.lateral * s.splay_cut_deg) @ np.array([0.0, 0.0, 1.0])
+        Y = np.array([0.0, 1.0, 0.0])
+        bar = s.temple.as_cut_bar(s.axis_flat, np.column_stack([X, Y, s.lateral * np.cross(X, Y)]))
+        bar = clip_ring(bar, np.array([0.0, 0.0, s.face_z_flat]), np.array([0.0, 0.0, 1.0]))
+        if len(bar) >= 3:
+            rings.append(np.asarray(proj(bar)))
+            splays[s.label] = s.splay_cut_deg
+    if rings:
+        rings = [np.asarray(r) for r in front_silhouette(asm, proj, "x", form=lambda P: P)] + rings
+    return rings, splays
+
+
+def _preform_caption(splays: dict, cut_off: bool) -> str:
+    values = sorted(set(round(v, 1) for v in splays.values()))
+    each = (f"{values[0]:.1f}° per side" if len(values) == 1
+            else " / ".join(f"{label} {splays[label]:.1f}°" for label in sorted(splays, reverse=True)))
+    return (f"dotted: the frame before forming, flat, the temples open {each}"
+            + ("; the tips run off this paper" if cut_off else ""))
+
+
 def compose_sheet2(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
                    fields: dict) -> Sheet:
-    """The 1:1 alignment template: the plan of the open frame, the temple
-    tips and ear points in ±2 mm targets, and the tip-bend profile; a ruler
-    to check the print's scale. The orientation is whichever fits the plan;
-    a plan wider than the page is cropped and the sheet says so."""
+    """The 1:1 alignment template: the top view of the open frame, the
+    temple tips and ear points in ±2 mm targets, the frame before forming
+    dotted under it, and the tip-bend profile; a ruler to check the print's
+    scale. The orientation is whichever fits the top view and the side
+    view; a piece wider than the page is cropped and the sheet says so. The
+    dotted frame stands wider than the formed one and is cut at the border."""
+    from shapely.geometry import LineString, box
+
     plan = _plan_view(asm, m, settings, with_dims=False, targets=True)
     side = _side_view(asm, m, settings, with_dims=False)
+    ghost, splays = _preform_ghost(asm, settings) if settings.template_preform else ([], {})
     pb, sb = plan.bbox(), side.bbox()
-    pieces = [(plan, pb[2] - pb[0], pb[3] - pb[1]), (side, sb[2] - sb[0], sb[3] - sb[1])]
+    # the temples stand longer before they are bent: the dotted frame's
+    # reach belongs to the top view's height
+    ghost_v = np.concatenate([g[:, 1] for g in ghost]) if ghost else np.array(pb[1::2])
+    plan_y0, plan_y1 = min(pb[1], float(ghost_v.min())), max(pb[3], float(ghost_v.max()))
+    pieces = [(plan, pb, pb[2] - pb[0], plan_y1 - plan_y0, plan_y1),
+              (side, sb, sb[2] - sb[0], sb[3] - sb[1], sb[3])]
+    row = VIEW_TITLE_ROW + SMALL_TEXT + 0.8           # the title and its caption under it
+    total = sum(ph + row for _v, _b, _pw, ph, _t in pieces)
     best = None
     for landscape in (False, True):
         w, h = page_size(settings, landscape)
-        avail_w = w - 2 * MARGIN_MM - 4.0
-        avail_h = h - 2 * MARGIN_MM - RULER_STRIP_MM - 10.0
-        need_h = sum(ph for _v, _pw, ph in pieces) + 10.0 * (len(pieces) - 1) + 6.0 * len(pieces)
-        fits = all(pw <= avail_w for _v, pw, _ph in pieces) and need_h <= avail_h
-        score = (0 if fits else 1, max(pw - avail_w for _v, pw, _ph in pieces))
+        avail_w = w - 2 * MARGIN_MM - 2 * PAD_MM
+        avail_h = h - 2 * MARGIN_MM - RULER_STRIP_MM - PAD_MM - (PAD_MM + 9.0)
+        fits = (all(pw <= avail_w for _v, _b, pw, _ph, _t in pieces)
+                and total + GAP_MM <= avail_h)
+        # portrait when it holds them; the template is a portrait sheet
+        score = (0, 0.0) if fits else (1, max(pw - avail_w for _v, _b, pw, _ph, _t in pieces))
         if best is None or score < best[0]:
             best = (score, landscape)
     landscape = best[1]
@@ -1300,26 +1484,58 @@ def compose_sheet2(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSett
     x0, y0, x1, y1 = MARGIN_MM, MARGIN_MM, w - MARGIN_MM, h - MARGIN_MM
     if settings.border:
         sheet.rect(x0, y0, x1, y1, "border")
-    avail_w = x1 - x0 - 4.0
-    sheet.text(x0 + 2.0, y0 + 2.0, f"{fields.get('title', '')} — 1:1 alignment template",
+    avail_w = x1 - x0 - 2.0 * PAD_MM
+    sheet.text(x0 + PAD_MM, y0 + PAD_MM, f"{fields.get('title', '')} — 1:1 alignment template",
                LABEL_TEXT, style="bold")
-    sheet.text(x1 - 2.0, y0 + 2.5, f"sheet 2 / 2 · {fields.get('issue_date', '')}", SMALL_TEXT,
-               align="right", style="muted")
-    y = y0 + 9.0
-    for v, pw, ph in pieces:
-        sheet.text(x0 + 2.0, y, v.title + " · 1:1"
-                   + (" · tips and ear points in ±2 mm targets" if v is plan else ""),
-                   SMALL_TEXT, style="muted")
-        y += 4.0
-        px = x0 + 2.0 + max(0.0, 0.5 * (avail_w - pw))
-        sheet.place(v, px, y, 1.0)
+    sheet.text(x1 - PAD_MM, y0 + PAD_MM + 0.5, f"sheet 2 / 2 · {fields.get('issue_date', '')}",
+               SMALL_TEXT, align="right", style="muted")
+    # each piece centered on the page by what it draws, the titles flush
+    # left with the pieces, the room left over shared evenly
+    cx = 0.5 * w
+    lefts = []
+    for v, b, pw, _ph, _t in pieces:
+        d = _drawing_box(v)
+        lefts.append(cx + _landing(b[0] - 0.5 * (d[0] + d[2]), pw, 0.5 * avail_w))
+    title_x = max(min(lefts), x0 + PAD_MM)
+    top = y0 + PAD_MM + 9.0
+    bottom = y1 - RULER_STRIP_MM - PAD_MM
+    slack = max(0.0, (bottom - top) - total)
+    slot = min(slack / 3.0, 40.0)
+    y = top + slot + 0.5 * (slack - 3.0 * slot)
+    placed_plan = None
+    rows = []
+    for (v, b, pw, ph, ptop), left in zip(pieces, lefts):
+        rows.append((v, y))
+        y += row
+        p = sheet.place(v, left, y + (ptop - b[3]), 1.0)
+        if v is plan:
+            placed_plan = p
         if pw > avail_w + 1e-6 or y + ph > y1 - RULER_STRIP_MM:
             sheet.clipped = True
-        y += ph + 10.0
+        y += ph + slot
+    # the dotted frame goes on the sheet itself, under the views, cut at the
+    # border: the temples of a curved front stand wider than letter paper
+    frame = box(x0, y0, x1, y1)
+    for ring in ghost:
+        pts = [placed_plan.to_page(u, v) for u, v in ring]
+        line = LineString(pts + pts[:1])
+        kept = line.intersection(frame)
+        sheet.preform_cut = sheet.preform_cut or kept.length < line.length - 1e-6
+        for part in getattr(kept, "geoms", [kept]):
+            if part.geom_type == "LineString" and part.length > 0.01:
+                sheet.strokes.append(Stroke([(float(a), float(c)) for a, c in part.coords], "ghost"))
+    for v, row_y in rows:
+        sheet.text(title_x, row_y, v.title, VIEW_TITLE_TEXT, style="muted")
+        caption = "1:1"
+        if v is plan:
+            caption += " · tips and ear points in ±2 mm targets"
+            if splays:
+                caption += " · " + _preform_caption(splays, sheet.preform_cut)
+        sheet.text(title_x, row_y + VIEW_TITLE_TEXT + 0.8, caption, SMALL_TEXT, style="muted")
     strip_top = y1 - RULER_STRIP_MM
     note = ("Scale 1:1 — measure the ruler to verify. Print at 100 % with “fit to page” off."
             + ("  A piece larger than the page is cropped at the margin." if sheet.clipped else ""))
-    sheet.text(x0 + 2.0, strip_top, note, SMALL_TEXT)
+    sheet.text(x0 + PAD_MM, strip_top, note, SMALL_TEXT)
     _ruler(sheet, x0 + 4.0, strip_top + 8.5, 100.0 if avail_w >= 110.0 else 50.0)
     return sheet
 

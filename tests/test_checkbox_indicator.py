@@ -10,7 +10,9 @@ def test_both_modes_draw_their_own_box_and_tick():
     for dark in (False, True):
         qss = theme.stylesheet(dark)
         assert "QCheckBox::indicator" in qss and "QAbstractItemView::indicator" in qss
-        [tick] = re.findall(r'image: url\("([^"]+)"\)', qss)
+        # the arrows of a spin box and a combo box are images too (test_spin_arrows)
+        [tick] = [u for u in re.findall(r'image: url\("([^"]+)"\)', qss)
+                  if "check-" in u]
         assert tick.endswith("check-dark.svg" if dark else "check-light.svg")
         assert theme.Path(tick).is_file()
 

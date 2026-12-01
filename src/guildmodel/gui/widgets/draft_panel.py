@@ -3,7 +3,7 @@ view fills in, the temples' tip bend, and the way to the blueprint.
 
 A plain child frame under the 3D viewport, in the Forming panel's idiom:
 thin, non-modal, open while View ▸ Draft is on. It turns controls into a
-`DraftParams`, the angle-of-side target (the front's
+`DraftParams`, the pantoscopic angle's target (the front's
 `FormingMetadata.pantoscopic_tilt_deg`) and a `TipBendParams` for both
 temples, and says when something moved; what the numbers mean lives in
 `core.draft`, what to redraw in the window.
@@ -20,7 +20,7 @@ from guildmodel.core.project.schema import (BARREL_COUNTS, HINGE_KIND_LABELS,
                                             TipBendParams)
 from guildmodel.gui.widgets.param_slider import ParamSlider
 
-#: The angle of side the temples hang at, degrees; the trade fits 5-15.
+#: The pantoscopic angle the temples hang at, degrees; the trade fits 5-15.
 SIDE_RANGE = (0.0, 20.0)
 #: The splay per side, degrees from the front plane's normal; negative
 #: converges, the hinge alone usually does on a wrapped front. The
@@ -67,16 +67,16 @@ class DraftPanel(QFrame):
         # ---- row 0: the targets
         self.side = ParamSlider(8.0, *SIDE_RANGE, step=0.5, decimals=1, suffix="°")
         self.side.setToolTip(
-            "Angle of side: the open temple's downward angle from the front's\n"
-            "normal, the frame's own pantoscopic angle. The temples are drawn\n"
-            "at it; what the hinge alone would give, and the butt cut that\n"
-            "makes up the difference, read beside it.")
+            "Pantoscopic angle: the open temple's downward angle from the\n"
+            "front's normal. The temples are drawn at it; what the hinge alone\n"
+            "would give, and the butt cut that makes up the difference, read\n"
+            "beside it.")
         self.side_readout = QLabel("")
         self.side_readout.setObjectName("mutedSmallLabel")
         self.side_readout.setWordWrap(True)
         self.side_readout.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.side_readout.setMinimumWidth(120)
-        grid.addWidget(QLabel("Angle of side"), 0, 0)
+        grid.addWidget(QLabel("Pantoscopic angle"), 0, 0)
         grid.addWidget(self.side, 0, 1)
         grid.addWidget(self.side_readout, 0, 2)
         self.splay = ParamSlider(0.0, *SPLAY_RANGE, step=0.5, decimals=1, suffix="°")
@@ -96,7 +96,7 @@ class DraftPanel(QFrame):
         self.match_btn = QPushButton("Match pocket angle")
         self.match_btn.setToolTip(
             "Set the front's component pocket angle so the hinge alone hangs\n"
-            "the temples at the angle of side: the target less the endpiece's\n"
+            "the temples at the pantoscopic angle: the target less the endpiece's\n"
             "own lean and the hinge's slant.")
         self.match_btn.clicked.connect(self.match_pocket_requested)
         grid.addWidget(self.match_btn, 0, 6)

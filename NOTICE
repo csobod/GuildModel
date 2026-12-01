@@ -19,6 +19,14 @@ PyInstaller      Application bundler    GPL-2.0+ with bootloader exception
 cadquery-ocp     OCCT Python bindings   Apache-2.0 (binding layer)
 Open CASCADE     B-Rep solid kernel     LGPL-2.1-only + OCCT Exception 1.0
 
+Typefaces shipped with the program, unmodified, in
+src/guildmodel/gui/resources/fonts (their license texts are beside them):
+
+Noto Sans 2.015  Interface text         SIL Open Font License 1.1
+                 Copyright 2022 The Noto Project Authors
+DejaVu Sans 2.37 Interface symbols      Bitstream Vera license; DejaVu
+                 Copyright (c) 2003 Bitstream, Inc.   changes public domain
+
 All dependencies are GPL-compatible. PySide6/Qt is used under LGPL v3,
 which permits linking from GPL software without requiring Qt to be covered
 by the GPL.

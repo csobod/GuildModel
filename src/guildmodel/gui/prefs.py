@@ -43,6 +43,10 @@ DEFAULTS: dict = {
     # is no compositor scale to follow and everything renders ~68% too small on
     # a HiDPI panel. A number pins it; 1.0 turns it off. See gui/hidpi.py.
     "ui_scale":              "auto",
+    # The interface's typeface: "bundled" is the Noto Sans the program ships,
+    # the same on every platform; "system" is the computer's own faces, as
+    # before 2.3.2 (gui/style/ui_font). GuildDraw keeps the same key.
+    "ui_font":               "bundled",
     # Viewport backdrop preset for the 2D canvases + 3D viewport ("auto"
     # follows the UI mode; other presets pin the backdrop in both modes —
     # carried over from GuildDraw) — Preferences ▸ Appearance.
@@ -70,6 +74,11 @@ DEFAULTS: dict = {
     },
     # Tooltips on or off, app-wide — the ? at the end of the toolbar (2026-09-27).
     "tooltips":              True,
+    # How long a clicked number field or slider waits before the mouse wheel
+    # turns it, in seconds; 0 is no wait, which is what ships
+    # (gui/wheel_guard, 2026-11-30). GuildDraw keeps the same setting under
+    # the same key.
+    "wheel_delay_s":         0.0,
     # Show the bottom log dock on startup (toggle the button to change it for
     # the session; this pref sets the default) — M4.6
     "show_log_on_start":     False,
@@ -92,6 +101,11 @@ DEFAULTS: dict = {
     # Ask, on Generate, whether a project's per-tool feeds (the Cut tab's rows)
     # that differ from the tool library should be saved to it (Preferences ▸ Tools).
     "prompt_tool_feeds_writeback": True,
+    # The reminder that a copy is old and where newer ones are published
+    # (gui/update_notice): the check box, and what *Later* wrote,
+    # {"version": ..., "until": an ISO date}. GuildDraw keeps the same keys.
+    "prompt_newer_version":  True,
+    "newer_version_snooze":  {},
     # Shop defaults per kind of part — Preferences ▸ Parts (2026-09-27). Each
     # group holds an optional "program_zero" (a ProgramZero dump) and an optional
     # sparse "params" dict of that kind's fields; absent = the schema default. A

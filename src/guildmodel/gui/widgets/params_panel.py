@@ -1078,7 +1078,7 @@ class ParamsPanel(QTabWidget):
         towers.addRow("Component pocket angle:", self.hinge_pocket_angle)
         self.hinge_pocket_angle.setToolTip(
             "Tilts the floor of the pockets on the endpieces, the hinges', to\n"
-            "adjust the pantoscopic tilt at the hinge. The superior edge stays at\n"
+            "adjust the pantoscopic angle at the hinge. The superior edge stays at\n"
             "the pocket depth; a positive angle makes the inferior edge deeper,\n"
             "and a negative angle makes it shallower."
         )

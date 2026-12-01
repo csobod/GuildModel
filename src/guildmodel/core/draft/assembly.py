@@ -193,6 +193,17 @@ class TemplePlacement:
         core = np.column_stack([np.linspace(0.0, self.bend.overall_mm, n), np.zeros(n)])
         return outer, inner, self.to_world(self.bent(core, 0.0), basis)
 
+    def as_cut_bar(self, axis_point, basis) -> np.ndarray:
+        """The temple as cut, straight, seen from above: a closed ring (N, 3)
+        of its section along its length, from the butt to the tip, with its
+        hinge axis at `axis_point`. Empty without an outline."""
+        if len(self.outline_norm) < 3:
+            return np.zeros((0, 3))
+        s0, s1 = float(self.outline_norm[:, 0].min()), float(self.outline_norm[:, 0].max())
+        half = 0.5 * self.thickness_mm
+        ring = np.array([[s0, 0.0, -half], [s1, 0.0, -half], [s1, 0.0, half], [s0, 0.0, half]])
+        return np.asarray(axis_point, dtype=np.float64) + (ring - self.axis_local) @ basis.T
+
     def mesh(self):
         """The temple as a closed trimesh: the flat outline extruded, bent,
         placed and cut by the endpiece's back face; None without an outline."""
@@ -261,6 +272,8 @@ class SideResult:
     front_leaf: object = None       # HingeLeaf: the drawn front pocket, for the detail
     temple_leaf: object = None      # HingeLeaf: the drawn temple pocket
     axis_inset_mm: float = 0.0      # the end face to the axis, along the front
+    axis_flat: np.ndarray = field(default_factory=lambda: np.zeros(3))   # the axis before forming
+    face_z_flat: float = 0.0        # the endpiece's back face before forming, z
 
     @property
     def panto_cut_deg(self) -> float:
@@ -502,12 +515,14 @@ def _place_temple(side_lateral: float, temple: TempleInput, pocket: PocketFit | 
     return placement
 
 
-def front_silhouette(asm: "DraftAssembly", project, axis: str = "x", step_mm: float = 1.5) -> list:
+def front_silhouette(asm: "DraftAssembly", project, axis: str = "x", step_mm: float = 1.5,
+                     form=None) -> list:
     """The front's outline as seen in a view: the formed body sliced along
     `axis` ("x" for a plan, "y" for a side view), each slice's material
     carried from the anterior face to its own back (the zone's height) and
     projected by `project` (world (N, 3) -> (N, 2)); the union of the
-    slices' hulls, one closed polyline per boundary, holes included."""
+    slices' hulls, one closed polyline per boundary, holes included. `form`
+    replaces the assembly's own map (identity: the front before forming)."""
     from shapely.geometry import LineString, MultiPoint, Point
     from shapely.ops import unary_union
 
@@ -558,7 +573,7 @@ def front_silhouette(asm: "DraftAssembly", project, axis: str = "x", step_mm: fl
                            for i, (x, y) in enumerate(zip(xs, ys))])
             flat = np.vstack([np.column_stack([xs, ys, np.zeros(n)]),
                               np.column_stack([xs, ys, zs])])
-            segs.append(project(asm.form(flat)))
+            segs.append(project((form or asm.form)(flat)))
         slices.append(segs)
     polys = []
     for i in range(len(slices)):
@@ -776,7 +791,8 @@ def build_assembly(front: FrontInput, temples: list, draft: DraftParams,
             side_from_hinge_deg=side_h, splay_from_hinge_deg=splay_h,
             side_target_deg=side_target, splay_target_deg=splay_target,
             temple=placement, joint_height_mm=float(axis_flat[1] - center_y), hinge=fill,
-            front_leaf=front_leaf, temple_leaf=temple_leaf, axis_inset_mm=inset)
+            front_leaf=front_leaf, temple_leaf=temple_leaf, axis_inset_mm=inset,
+            axis_flat=axis_flat, face_z_flat=z_post)
 
     asm.checks = _checks(asm, endpiece_z, depth_f)
     return asm
@@ -799,7 +815,7 @@ def _checks(asm: DraftAssembly, endpiece_z: float, depth_f: float) -> list:
     R, L = asm.right, asm.left
     if R is not None and L is not None:
         d = abs(R.side_from_hinge_deg - L.side_from_hinge_deg)
-        out.append(Check("Angle of side, L against R", d <= tol,
+        out.append(Check("Pantoscopic angle, L against R", d <= tol,
                          f"hinges give {R.side_from_hinge_deg:.1f}° / {L.side_from_hinge_deg:.1f}°, "
                          f"Δ {d:.1f}° ({'within' if d <= tol else 'over'} {tol:g}°)"))
         d = abs(R.splay_from_hinge_deg - L.splay_from_hinge_deg)

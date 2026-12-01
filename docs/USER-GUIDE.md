@@ -1,4 +1,4 @@
-# GuildModel User Guide (v2.3.1)
+# GuildModel User Guide (v2.3.2)
 
 GuildModel turns a GuildDraw drawing into cut-ready CNC programs. It is the
 middle of the Guild toolchain: **GuildDraw** (design) → **GuildModel** (CAM) →
@@ -105,7 +105,7 @@ posterior finishing features, all off by default: the pad-splay chamfer, the
 bezeled eyewire and the bridge relief.
 
 **Component pocket angle** tilts the floor of the component pockets on the
-endpieces, the hinges, to change the pantoscopic tilt at the hinge. The superior edge of each pocket stays at the
+endpieces, the hinges, to change the pantoscopic angle at the hinge. The superior edge of each pocket stays at the
 pocket depth; a positive angle makes the inferior edge deeper, and a negative
 angle makes it shallower. At 0° the floor is flat. The slider stops where
 either edge would come out of the surface or get closer than 0.5 mm to the
@@ -622,11 +622,11 @@ less documented one; you are the test case.
 A frame is cut flat, formed, and assembled at the bench; the factory and the
 bench align it to a drawing of the finished frame. **View ▸ Draft (D)** shows
 that frame in the 3D view: the formed front, the temples bent at their tip
-bend and opened at the angle of side and the splay, the hinge where the
+bend and opened at the pantoscopic angle and the splay, the hinge where the
 pocket puts it. A panel opens under the view:
 
-- **Angle of side** — the open temple's downward angle from the front's
-  normal, the frame's pantoscopic angle. The temples are drawn at it. Beside
+- **Pantoscopic angle** — the open temple's downward angle from the front's
+  normal. The temples are drawn at it. Beside
   it, per side, what the hinge alone would give (the pocket floor's angle,
   the endpiece's own lean on the formed front, the hinge's slant) and the
   **butt cut** that makes up the difference. **Match pocket angle** sets the
@@ -653,7 +653,7 @@ pocket puts it. A panel opens under the view:
   the drop keeps that heading, so the tips sit closer together than the
   hinges; the readout gives the tip spread. The trade bends 10 to 20°; the
   drawing cannot say it, so 15° is assumed until you set it.
-- **The checks** — the angle of side and the splay left against right
+- **The checks** — the pantoscopic angle and the splay left against right
   (within 1°), the four-point touch, the tips on a common plane, no X-ing,
   and each folded temple crossing the center line and clearing the back of
   the front. A failing check is named on the panel and in the blueprint.
@@ -665,13 +665,14 @@ the project.
 
 **Blueprint…** (on the panel, and **File ▸ Export Blueprint…**) writes the
 drawing the way eyewear sheets are laid out: the three views stacked down a
-portrait page, sharing the frame's center line. Each view is an edge
+portrait page, sharing the frame's center line, which is the page's center
+line, with the room left over shared evenly among them. Each view is an edge
 rendering of the formed solid, the front as built and bent by the forming
 map, the temples bent and hung: every edge that can be seen from that
 direction is drawn, what lies behind other material is left out, and the
 hinge pockets are dashed where they are hidden. (A front that has not been
 built is drawn from the drawing's curves instead.) Sheet 1 is the assembly
-after forming. The **plan** shows the formed front from above with the temples
+after forming. The **top view** shows the formed front from above with the temples
 running up the page and curving in, and carries the front's width, the
 dowel-to-dowel width behind the front, the tip spread between the temples'
 inner faces, the front's thickness at the endpiece, the temple's thickness,
@@ -681,11 +682,11 @@ it), DBL, the boxed-center distance, the joint height and the bridge width,
 the lens centers crossed, and, on request, the folded temples dashed behind
 the lenses as the closed-temple check; the **side view** is drawn as a bench
 sees it, the
-temple horizontal to the right and the front tilted by the angle of side,
+temple horizontal to the right and the front tilted by the pantoscopic angle,
 which is dimensioned at the front's foot, with the length to bend, the drop,
 the downward angle and the temple's height at the butt and at the tip. Third
-angle (the default) puts the plan above the front and the side view below;
-first angle the side view above and the plan below, the temples running
+angle (the default) puts the top view above the front and the side view below;
+first angle the side view above and the top view below, the temples running
 down; the symbol in the title block says which. Each dimension is tagged
 **[L]** locked by the drawing, **[T]** a target of the forming or the bench,
 **[O]** open, which the bench may move, or **[ref]** for reference. A
@@ -704,17 +705,29 @@ lines, the tolerance table (ISO 12870's rows and the factory's, every row
 editable), the checks, and the temples as cut; and the ISO 7200 title block
 with the owner, the title, the document type, the author, the approver, the
 number, the date, the revision, the sheet and the scale. Sheet 2 is the 1:1
-alignment template: the plan of the open frame with the tips and ear points
-in ±2 mm targets, the side view, and a ruler to check the print.
+alignment template: the top view of the open frame with the tips and ear
+points in ±2 mm targets, the side view, and a ruler to check the print. Under
+the top view, as a light dotted outline, is the frame before forming: the
+front flat and the temples straight, opened by the splay that forming takes
+back (the target plus the endpiece's turn, which the caption gives). Lay the
+flat frame against it at temple marriage and check that the two temples match
+before anything is formed. It stands wider than the formed frame: on letter,
+legal and A4 the temple tips run off the sheet, and the caption says so;
+tabloid and A3 hold it whole. *Sheet 2: the frame before forming, dotted* turns
+it off, and a flat frame has none.
 
 The dialog sets the paper (letter, legal, tabloid, A4, A3), the orientation,
 the projection, the views, the scale (auto picks the largest of 2:1, 1:1,
-1:1.5, 1:2, 1:2.5 and 1:5 that fits: A3 and tabloid in portrait hold the
-views at 1:1, letter and A4 at 1:2), the line weight, the **font** (any
+1:1.25, 1:1.5, 1:2, 1:2.5 and 1:5 that fits: A3 and tabloid hold the views at
+1:1, legal does with the hinge detail and the notes off, and letter and A4
+hold them at 1:1.5 or, with the notes on, sometimes 1:2), the line weight, the **font** (any
 family this machine has; the default is Helvetica, or the nearest sans; the
 PDF embeds it), the dimension text, the **colors** (black on white; the
-true blueprint, white lines on Prussian blue; blue on white; or any two
-colors from the swatches), the title block's cells, the notes and the
+true blueprint, white lines on Prussian blue; blue on white; or any colors
+from the swatches, which are the lines, the text, the labels (the view titles
+and the title block's captions), the warnings and the paper, and **Transparent**
+for no background at all, for colored paper or a printer with white toner),
+the title block's cells, the notes and the
 tolerances, and writes **PDF**, **SVG** (one file a sheet), **DXF** (the
 lines, the text and the arrowheads on layers, for the factory's CAD, in the
 layers' own colors) or prints. The sheets are composed under a progress dialog
@@ -1116,8 +1129,8 @@ The program zero is a corner or the center of the work area, the size you
 set, not of a blank; the line under it says the point the program touches
 off, in bed coordinates, with any shift a saved `.bed` carries, and the
 worktable's setup sheet says it again.
-No field on this panel takes the mouse wheel until you click into it, so
-scrolling the sidebar never changes a value.
+As everywhere in GuildModel, scrolling the sidebar never changes a value
+(§8).
 
 **Zones.** The regions are listed in two groups, the zones and the
 hold-downs, the hold-downs folded away. Click a region on the bed, or a row in
@@ -1191,7 +1204,8 @@ that any sender can run.
 **Settings ▸ Preferences… (Ctrl+,)** — the same shortcut across the Guild apps.
 
 - **General** — the log panel on startup, whether a drawing builds its frame
-  front on open, the 3D preview and STL export
+  front on open, the **Mouse wheel**'s *Field select delay* (below), the 3D
+  preview and STL export
   resolution, the **Forming** setup (the tooling index behind the radius a
   base curve names off a press row, 1.53 by default; the sheet thickness;
   the neutral surface, the depth of the surface that keeps its length in the
@@ -1215,7 +1229,7 @@ that any sender can run.
   a further change asks about that change alone. The hole pattern, the tools
   and the worktable switch are set here only.
 - **Blueprint** — what a new project's draft view and blueprint start from
-  (§2): the angle of side, the splay and the hinge; the paper, the
+  (§2): the pantoscopic angle, the splay and the hinge; the paper, the
   orientation, the projection, the views, the scale, the line weight, the
   font, the dimension text, the colors, the owner, the author, the document
   type, the material, the finish, the notes and the tolerance table. A project keeps its own copy; the blueprint
@@ -1236,6 +1250,41 @@ The **?** button at the far end of the toolbar turns tooltips off everywhere,
 and back on; GuildModel remembers the choice. Tooltips wrap to a readable
 width. A number you type into any field applies when you press Enter, Tab or
 click away; the sliders update live while they move.
+
+**The mouse wheel scrolls; it does not change a value the pointer passes
+over.** In the sidebar, in the panels under the view and in Preferences, a
+number field, a slider or a drop-down list under the pointer leaves the wheel
+to the panel. To turn a value with the wheel, click its field or its slider:
+a number field takes a blue outline, a slider a blue line under it, and the
+wheel turns that one value for as long as the pointer stays on it. Typing,
+clicking anywhere else, moving the pointer off the field or scrolling the
+panel gives the wheel back to the panel, and the blue goes. A drop-down list
+is never changed by the wheel; open it and pick. The simulation's scrub bar
+and the turntable's speed follow the wheel directly, since they change nothing
+in your project.
+
+If you find that a click made by mistake, followed at once by a scroll,
+changes a value, give the click a delay: **Preferences ▸ General ▸ Mouse wheel
+▸ Field select delay**, up to three seconds. The blue line then grows along
+the foot of the field while it waits, and the wheel is the field's once the
+line is whole; roll sooner and the panel scrolls. It ships at *No delay*.
+GuildDraw has the same setting.
+
+**GuildModel looks the same on Windows, macOS and Linux.** It draws its own
+controls in its own light or dark theme on all three, at the same text size,
+in a typeface it carries with it (Noto Sans). If that face does not read well
+on your screen, **Preferences ▸ Appearance ▸ Typeface ▸ This computer's own**
+gives the interface back to your system's fonts. The window's title bar, the
+Mac's menu bar, the file dialogs and the order of OK and Cancel are your
+platform's own.
+
+**Newer versions.** GuildModel does not look up the newest version on the
+internet; it knows the date of its own release instead. **Help ▸ Check for a
+Newer Version…** opens guild.vision/software in your browser. When your copy
+is more than 45 days old, one line at the foot of the window says so: *Open
+guild.vision/software*, *Later* (it asks again in 30 days) or *Don't remind
+me*. **Preferences ▸ General ▸ Prompts ▸ Remind me to look for a newer
+version** turns it off or back on.
 
 The Preferences window opens sized to its content within your screen and
 remembers the size you leave it at. Your preferences, window layout, folded

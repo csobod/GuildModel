@@ -16,6 +16,7 @@ LAYERS = {
     "thin": ("THIN", 8, "CONTINUOUS"),
     "dim": ("DIM", 1, "CONTINUOUS"),
     "border": ("BORDER", 7, "CONTINUOUS"),
+    "ghost": ("PREFORM", 8, "DOTTED"),
     "heavy": ("VISIBLE", 7, "CONTINUOUS"),
     "text": ("TEXT", 7, "CONTINUOUS"),
     "ink": ("DIM", 1, "CONTINUOUS"),
@@ -67,6 +68,7 @@ _PATTERNS = {
     "CONTINUOUS": [0.0],
     "DASHED": [3.0, 2.0, -1.0],
     "CENTER": [6.0, 4.0, -1.0, 0.5, -0.5],
+    "DOTTED": [1.5, 0.0, -1.5],
 }
 
 
