@@ -13,6 +13,17 @@ So these tests do what a Linux run otherwise cannot: they put a platform style
 under the stylesheet that answers with Windows 11's geometry, or with
 nonsense, and hold that the field does not care. `GuildDraw` draws the same
 arrows from the same rules (`framedraft/theme.py`).
+
+They caught a second thing on their first run on the build machines
+(2026-12-01), which is the other half of what makers on Windows and macOS had
+reported. The builds install the newest Qt the requirements allow: 6.11.2
+through 2.0.0, and 6.11.3 for 2.3.0 and 2.3.1. Qt 6.11.3 changed where the
+stylesheet layer puts a spin box's text field: from the widget's left edge,
+border and padding dropped, to the first column of the arrow buttons. A number
+ran to the frame on one side and into the arrows on the other, on every
+platform, while the Linux the program is written on, at 6.11.1, showed
+nothing. `pyproject.toml` pins Qt now, and `test_no_number_lies_under_an_arrow`
+holds the insets, so a raised pin is looked at before it ships.
 """
 import re
 
@@ -181,6 +192,10 @@ def test_no_number_lies_under_an_arrow(qt_app, platform, dark):
     assert up.left() == down.left() and up.width() == down.width()
     assert spin.rect().contains(up) and spin.rect().contains(down)
     assert edit.right() < up.left()
+    # The border and the padding on the left, the padding before the arrows:
+    # what Qt 6.11.3 dropped (the field began at 0 and ended on the buttons).
+    assert edit.left() >= 4, edit
+    assert up.left() - edit.right() - 1 >= 4, (edit, up)
 
 
 def test_the_unstyled_buttons_were_the_fault(qt_app):

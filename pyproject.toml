@@ -10,7 +10,14 @@ readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.12"
 dependencies = [
-    "pyside6>=6.7,<6.12",
+    # Qt is pinned, and raised only by choice, after the number fields have
+    # been looked at on the new one. 6.11.3 lays out a stylesheet's spin box
+    # wrongly: the number runs to the field's frame and into its arrows. The
+    # builds took it as the newest for 2.3.0 and 2.3.1, and that is what
+    # Windows and Mac users saw; the releases before were built with 6.11.2
+    # (tests/test_spin_arrows.py holds the layout). 6.12 moves the macOS floor
+    # from 13 to 14.4.
+    "pyside6==6.11.2",
     "pyvista>=0.44",
     "pyvistaqt>=0.11",
     "numpy>=1.26",

@@ -61,15 +61,28 @@ the gaze as worn, and the frame cannot know it. The saved keys are unchanged.
 
 ### The same on Windows, macOS and Linux: fields, arrows, the wheel (2026-11-30)
 
-**A number is no longer hidden under its arrows.** On Windows 11 the two arrow
-buttons of a number field stand side by side, and GuildModel left room for
-one: about 22 pixels of every field's number ran under the up arrow, and a
-slider's field, whose number is set to the right, hid its *mm*. On a Mac the
-number was cut off beside the arrows instead (below). Linux showed neither.
-The arrows are GuildModel's own now: two stacked chevrons at the right of the
-field, drawn from the same rules and the same eight files as GuildDraw's, in
-the same place on Windows, macOS and Linux. A drop-down list has its chevron
-too. On Linux the arrows were small blank squares before.
+**A number is no longer crowded by its arrows.** Makers on Windows and macOS
+saw number fields whose numbers ran into the arrow buttons or were cut off
+beside them; Linux showed nothing. There were two causes.
+
+The first was the Qt the releases were built with. The builds install the
+newest the requirements allow: 6.11.2 through 2.0.0, and 6.11.3 for 2.3.0 and
+2.3.1. Qt 6.11.3 changed where a stylesheet's number field puts its text: from
+the field's left edge, border and padding dropped, to the first column of the
+arrows, on every platform. The Linux GuildModel is written on was at 6.11.1.
+**2.3.2 is built with Qt 6.11.2 again, and the requirement is pinned**; a test
+that holds the field's margins fails on a Qt that lays it out the other way,
+and it was that test, on its first run on the build machines, that found
+this.
+
+The second was GuildModel's own: it styled a field's frame and left the two
+arrow buttons to each platform's style, while Qt left room for one. Windows
+11 stands them side by side, so before 6.11.3 the end of every number lay
+under the up arrow there. The arrows are GuildModel's own now: two stacked
+chevrons at the right of the field, drawn from the same rules and the same
+eight files as GuildDraw's, in the same place on Windows, macOS and Linux. A
+drop-down list has its chevron too. On Linux the arrows were small blank
+squares before.
 
 **A slider's field is as wide as its widest number.** The width is measured
 in the font the field is drawn in, with the room its arrows take, and measured

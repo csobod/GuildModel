@@ -32,8 +32,9 @@ dimensioned blueprint.
 > forming, the guide for temple marriage. The text, the labels and the
 > warnings each have their own color, and the paper can be transparent for
 > colored stock or white toner. **The same on Windows, macOS and Linux:**
-> on Windows 11 a number ran under its arrows and on a Mac it was cut off
-> beside them; the arrows are GuildModel's own now, the same as GuildDraw's,
+> 2.3.0 and 2.3.1 were built with a Qt that crowded a number against its
+> arrows on Windows and macOS; 2.3.2 is built with Qt 6.11.2 again, pinned;
+> the arrows are GuildModel's own now, the same as GuildDraw's,
 > and all three platforms share one style, one palette, one text size and
 > one typeface, Noto Sans, which ships with the program.
 > **The mouse wheel scrolls and changes no value it passes over;** click a
