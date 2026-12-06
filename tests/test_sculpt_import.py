@@ -426,6 +426,8 @@ def test_a_dropped_mesh_is_read_after_the_drop_has_returned(stand_in, tmp_path, 
     while not calls and time.monotonic() < end:
         QApplication.processEvents()
         time.sleep(0.01)
-    assert len(calls) == 1 and calls[0][0] == str(path)
+    # a path, not a string: Qt hands Windows's path over with forward slashes
+    from pathlib import Path
+    assert len(calls) == 1 and Path(calls[0][0]) == path
     assert win.params.sculpt_at(0) is not None
     win._rebuild_timer.stop()
