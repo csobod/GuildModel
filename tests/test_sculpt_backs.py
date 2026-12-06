@@ -163,10 +163,16 @@ def test_a_scan_of_many_facets_is_grouped_in_time_that_grows_with_its_size():
 
     def took(n):
         normals = _normals(rng, 0, 0, n)
-        t0 = time.perf_counter()
-        S.first_fit_groups(normals, cos_tol)
-        return time.perf_counter() - t0
+        best = float("inf")
+        for _ in range(3):                                  # the best of three: a busy
+            t0 = time.perf_counter()                        # runner slows one run, not all
+            S.first_fit_groups(normals, cos_tol)
+            best = min(best, time.perf_counter() - t0)
+        return best
     took(2000)                                              # warm
     small, large = took(20_000), took(160_000)
-    assert large < 16.0 * max(small, 0.02), (small, large)  # eight times the facets
+    # Eight times the facets: about 14 times the time here (2026-12-06), 17
+    # once with 22 suites beside it. A loop that compared every facet with
+    # every group, as before, takes about 64 times; 24 lies between the two.
+    assert large < 24.0 * max(small, 0.02), (small, large)
     assert large < 6.0, large                               # the loop took over 4 s here

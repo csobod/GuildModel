@@ -91,6 +91,12 @@ def _destroy_windows():
     `deleteLater`, never `close`: `closeEvent` calls `_confirm_discard`, which
     can raise a modal dialog, and a modal dialog in an offscreen test is a hang
     with no timeout at all. Destroying a widget sends no close event.
+
+    A window's workers are wound down first, as `closeEvent` does. A test
+    that left a build running (a tab switched with the 3D view up starts
+    one) otherwise dropped a running `QThread` when the window was collected,
+    and Qt aborts the process for that: 2026-12-06, `test_forming_gui_m18`
+    passed all its tests and exited 134, which fails a release gate.
     """
     yield
 
@@ -105,6 +111,9 @@ def _destroy_windows():
     if app is None:
         return
     for widget in app.topLevelWidgets():
+        wind_down = getattr(widget, "_wind_down_threads", None)
+        if callable(wind_down):
+            wind_down()
         widget.deleteLater()
     # Run the deferred deletes now rather than whenever an event loop next
     # turns — several of these tests never start one.
