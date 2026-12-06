@@ -6,9 +6,11 @@
 name: guild_cnc
 display_name: "Guild CNC"
 
-# Work envelope (mm); origin lower-left, Z+ above the stock.
+# Work envelope (mm); origin lower-left, Z+ above the stock. The Guild CNC is
+# a Genmitsu 3030-PROVer Ultra: 300 x 300 x 80 nominal, measured on the bench
+# 2026-10-10 (Y trips at +301.5). The 200 mm Y was the Nova's until 2.3.2.
 work_area_x_mm: 300.0
-work_area_y_mm: 200.0
+work_area_y_mm: 300.0
 work_area_z_mm: 80.0
 
 # Feed / speed ceilings — cutting feed, plunge feed and spindle are clamped here.

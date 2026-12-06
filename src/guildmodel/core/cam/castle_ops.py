@@ -195,26 +195,67 @@ def _same_tool(a: dict, b: dict) -> bool:
 
 # ------------------------------------------------------------------ helpers
 
+#: A span of at most this many inner points is measured in plain floats; a
+#: longer one in numpy. Below it numpy's cost of a call outweighs its speed
+#: per point (measured over every span of a front's Generate, 2026-12-06).
+_RDP_PLAIN_SPAN = 24
+
+
 def _rdp(points: list[Point3], tol: float) -> list[Point3]:
-    """Ramer–Douglas–Peucker on 3D polylines (iterative)."""
+    """Ramer–Douglas–Peucker on 3D polylines (iterative).
+
+    **Every number is worked as it was by `np.cross` and `np.linalg.norm`**,
+    in the same order of operations, so the points kept are the points that
+    were kept, to the bit: the posted programs must not move. The cross
+    product is the three differences of products; a distance is
+    `sqrt((x*x + y*y) + z*z)`, the order `norm(..., axis=1)` sums in; plain
+    floats and numpy round each operation alike. The chord's length is still
+    `np.linalg.norm`, whose dot product may sum another way (it does on this
+    machine's BLAS in one case in ten), and the first of equal distances
+    still wins. A path holding a NaN or an infinity keeps numpy's arithmetic
+    throughout, whose maximum treats a NaN otherwise than a comparison does.
+    `tests/test_rdp_plain.py` holds it to the old simplifier, point for
+    point and program for program.
+
+    It was 12 % of a front's Generate at step-over 0.9 and 22 % at 0.2,
+    nearly all of it numpy's cost of a call on spans a few points long.
+    """
     if len(points) < 3:
         return points
     pts = np.asarray(points, dtype=float)
-    keep = np.zeros(len(pts), dtype=bool)
+    n = len(pts)
+    keep = np.zeros(n, dtype=bool)
     keep[0] = keep[-1] = True
-    stack = [(0, len(pts) - 1)]
+    X, Y, Z = (np.ascontiguousarray(pts[:, k]) for k in range(3))
+    xs, ys, zs = X.tolist(), Y.tolist(), Z.tolist()
+    plain = _RDP_PLAIN_SPAN if np.isfinite(pts).all() else -1
+    norm, sqrt, fsqrt = np.linalg.norm, np.sqrt, math.sqrt
+    stack = [(0, n - 1)]
     while stack:
         i0, i1 = stack.pop()
         if i1 - i0 < 2:
             continue
-        seg = pts[i1] - pts[i0]
-        norm = np.linalg.norm(seg)
-        if norm == 0:
-            d = np.linalg.norm(pts[i0 + 1:i1] - pts[i0], axis=1)
+        length = float(norm(pts[i1] - pts[i0]))
+        x0, y0, z0 = xs[i0], ys[i0], zs[i0]
+        if length != 0:
+            ux, uy, uz = (xs[i1] - x0) / length, (ys[i1] - y0) / length, (zs[i1] - z0) / length
+        if i1 - i0 - 1 <= plain:
+            far, imax = -1.0, 0
+            for j in range(i0 + 1, i1):
+                ax, ay, az = xs[j] - x0, ys[j] - y0, zs[j] - z0
+                if length != 0:
+                    ax, ay, az = ay * uz - az * uy, az * ux - ax * uz, ax * uy - ay * ux
+                dj = fsqrt(ax * ax + ay * ay + az * az)
+                if dj > far:
+                    far, imax = dj, j - i0 - 1
         else:
-            d = np.linalg.norm(np.cross(pts[i0 + 1:i1] - pts[i0], seg / norm), axis=1)
-        imax = int(np.argmax(d))
-        if d[imax] > tol:
+            ax, ay, az = X[i0 + 1:i1] - x0, Y[i0 + 1:i1] - y0, Z[i0 + 1:i1] - z0
+            if length != 0:
+                ax, ay, az = ay * uz - az * uy, az * ux - ax * uz, ax * uy - ay * ux
+            d = sqrt(ax * ax + ay * ay + az * az)
+            imax = int(d.argmax())
+            far = d[imax]
+        if far > tol:
             mid = i0 + 1 + imax
             keep[mid] = True
             stack += [(i0, mid), (mid, i1)]

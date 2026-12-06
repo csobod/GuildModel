@@ -1,14 +1,16 @@
 """Read/write the ``.gmodel`` project container (BUILDPLAN M5.1).
 
 A ``.gmodel`` file is a ZIP archive holding everything needed to **(a)** reopen the
-whole project in GuildModel with no external files and **(b)** hand the job to a
-gSender fork. Layout:
+whole project in GuildModel with no external files and **(b)** hand the job to
+GuildSend. Layout:
 
     manifest.json      format / app / version, timestamps, run mode, SHA-256 inventory
     project.json       the full ProjectSchema (boxing / castle / cam_params / components / …)
     source.dxf         the imported GuildDraw DXF (single frame-front reopen)
     source.gdraw       OR a whole-model GuildDraw drawing (multi-component reopen)
-    program/*.nc       generated G-code (posterior_cut.nc [, anterior_cut.nc], or two_sided_cut.nc)
+    program/*.nc       the job GuildSend streams (posterior_cut.nc [, anterior_cut.nc], or two_sided_cut.nc;
+                       worktable.nc for the bed)
+    components/<id>/   each component's own program/*.nc, machine, setup and report
     machine.yaml       snapshot of the active MachineProfile
     setup.json         setup sheet (tool, feeds, op order, cut lengths, est. time)
     cut_report.json    cut-simulation verification (completeness / gouge + time)
@@ -16,8 +18,8 @@ gSender fork. Layout:
     preview.png        (optional) render thumbnail
     features/<id>.stl  the sculpts' source meshes (M22), one per SculptFeature
 
-The **gSender-fork hand-off subset** is ``program/*.nc`` + ``machine.yaml`` +
-``setup.json`` (+ ``manifest.json`` for the two-file flip). See
+The **subset GuildSend reads** is ``program/*.nc`` + ``machine.yaml`` +
+``setup.json`` (+ ``manifest.json`` for the run mode). See
 ``docs/GMODEL-FORMAT.md``. Everything but the manifest and project is optional, so a
 ``.gmodel`` can be saved at any stage (after import; after generation) — which is
 what drives the readiness traffic-light (M5.2).

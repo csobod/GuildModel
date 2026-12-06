@@ -218,6 +218,26 @@ def test_each_temple_drops_toward_its_own_side():
     assert t.tip()[0] == pytest.approx(-r.tip()[0]) and t.tip()[1] == pytest.approx(-r.tip()[1])
 
 
+def test_a_temple_with_no_pocket_bends_from_its_smallest_x_as_guilddraw_does():
+    """GuildDraw's 2.3 sweep (HANDOFF-GuildModel-2026-11-05): with no usable
+    pocket the hinge end was taken at +x, so a right temple drawn 0..140
+    with its drop at x = 130 bent from x = 140 and its tip landed at
+    x 13.55, on the wrong end. GuildDraw takes the outline's smallest x, as
+    its tab is drawn; the bend's three values were set in that frame."""
+    from guildmodel.core.draft import resolve_tip_bend
+    from guildmodel.core.draft.tipbend import temple_axes
+    temple = Polygon([(0, -4), (140, -4), (140, 4), (0, 4)])
+    params = TipBendParams(length_to_bend_mm=100.0)
+    for kind in (ComponentKind.TEMPLE_RIGHT, ComponentKind.TEMPLE_LEFT):
+        for pockets in ([], None, [Polygon()]):
+            x_hinge, along, _down = temple_axes(temple, pockets, kind)
+            assert (x_hinge, along) == (0.0, 1.0)
+        b = resolve_tip_bend(params, temple, [], kind)
+        assert b.tip()[0] > 100.0, "the tip at the drawn drop's end"
+    r = resolve_tip_bend(params, temple, [], ComponentKind.TEMPLE_RIGHT)
+    assert r.tip()[0] == pytest.approx(126.45, abs=0.05) and r.tip()[1] < 0.0
+
+
 # ------------------------------------------------------------------ the hinge
 
 def _front_polys():

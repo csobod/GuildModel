@@ -38,7 +38,7 @@ from guildmodel.gui import part_defaults as part_defaults_mod
 from guildmodel.gui import icons as icons_mod
 from guildmodel.gui import hidpi
 from guildmodel.gui.tooltips import TooltipFilter
-from guildmodel.gui.mesh_build import build_component_mesh
+from guildmodel.gui.mesh_build import build_component_mesh, judge_mesh
 from guildmodel.gui.style import theme
 from guildmodel.gui.widgets.dxf_canvas import DxfCanvas
 from guildmodel.gui.widgets.params_panel import ParamsPanel
@@ -210,6 +210,20 @@ class _ProgressWorker(QObject):
             raise _Canceled()
         self.stage.emit(label, int(round(frac * 100)))
 
+    def _ready_rest_solid(self, plan) -> None:
+        """Contour a simulation's finished stock here, on the worker, for the
+        viewer's rest state (`prepare_rest_solid`; C8 of the 2026-12-05
+        hunt: 502 ms of a front's landing on the window's thread). Should it
+        fail, the viewer contours the stock itself, as it always did."""
+        from guildmodel.core.stock.playback import prepare_rest_solid
+        if plan is None or not getattr(plan, "has_undercut", lambda: False)():
+            return
+        self._progress("Preparing the finished solid", 0.98)
+        try:
+            prepare_rest_solid(plan)
+        except Exception:                                    # noqa: BLE001
+            plan.rest_solid = None
+
     def _check_z_profile(self, text: str, *, more: bool = False) -> str:
         """Measure the posted program's Z behavior, log it, and stamp it in.
 
@@ -228,6 +242,27 @@ class _ProgressWorker(QObject):
         for w in warnings(profiles):
             self.progress.emit(f"[gcode] ⚠ Z profile: {w}")
         return annotate(text, profiles)
+
+
+class _JobWorker(_ProgressWorker):
+    """One function run off the GUI thread under the progress dialog
+    (`MainWindow._run_job`): `fn(progress)`, its result or its exception
+    handed back as they are."""
+
+    finished = Signal(object)
+    error = Signal(object)           # the exception itself, for the caller to word
+
+    def __init__(self, fn) -> None:
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        try:
+            self.finished.emit(self._fn(self._progress))
+        except _Canceled:
+            self.canceled.emit()
+        except Exception as exc:                             # noqa: BLE001
+            self.error.emit(exc)
 
 
 # ------------------------------------------------------------------ blueprint worker (2.3)
@@ -311,6 +346,8 @@ class MeshWorker(_ProgressWorker):
             mesh, edges, _guide = build_component_mesh(
                 self.spec, resolution=self.resolution, kernel=self.kernel,
                 progress=self._progress)
+            # the checks of the mesh, here and not in the window's slot
+            judge_mesh(mesh, self.spec, resolution=self.resolution, progress=self._progress)
             self.finished.emit(mesh, self.stage_name, edges)
         except _Canceled:
             self.canceled.emit()
@@ -345,6 +382,7 @@ class FlatMeshWorker(_ProgressWorker):
         try:
             mesh, _edges, guide = build_component_mesh(
                 self.spec, resolution=self.resolution, progress=self._progress)
+            judge_mesh(mesh, self.spec, resolution=self.resolution, progress=self._progress)
             self.finished.emit(mesh, guide)
         except _Canceled:
             self.canceled.emit()
@@ -391,6 +429,7 @@ class MultiMeshWorker(_ProgressWorker):
                 mesh, edges, guide = build_component_mesh(
                     spec, resolution=self.resolution, kernel=self.kernel,
                     progress=sub)
+                judge_mesh(mesh, spec, resolution=self.resolution, progress=sub)
                 self.built.emit(spec["index"], mesh, edges, guide)
             self.finished.emit()
         except _Canceled:
@@ -2474,6 +2513,7 @@ class SimWorker(_ProgressWorker):
                 report, lines, plan = join_setups(report, lines, status_a, lines_a,
                                                   plan_a, plan, flip_desc)
 
+            self._ready_rest_solid(plan)
             self.finished.emit(report, lines, plan)
         except _Canceled:
             self.canceled.emit()
@@ -2702,6 +2742,7 @@ class FlatSimWorker(_ProgressWorker):
             if two_sided:
                 report, lines, plan = join_setups(report, lines, status_a, lines_a,
                                                   plan_a, plan, flip_desc)
+            self._ready_rest_solid(plan)
             self.finished.emit(report, lines, plan)
         except _Canceled:
             self.canceled.emit()
@@ -3061,6 +3102,7 @@ class BedSimWorker(_ProgressWorker):
                 self._progress("Building playback", 0.95)
                 plan = build_bed_removal_plan(bed_parts, resolution=play_res)
             plan.op_tool_geom = geom
+            self._ready_rest_solid(plan)
             self.finished.emit(report, report.summary_lines(), plan)
         except _Canceled:
             self.canceled.emit()
@@ -3146,6 +3188,18 @@ class OpSummaryDialog(QDialog):
 
 
 # ------------------------------------------------------------------ preferences dialog
+
+class _CommitEdit(QLineEdit):
+    """A line edit whose Return or Enter commits the field and goes no
+    further. Qt's own hands the key on to the dialog, whose default button
+    takes it: Enter in the tool's Id field closed Preferences with OK, and
+    the note that says why an Id was refused was never seen (2.3.2 sweep)."""
+
+    def keyPressEvent(self, event) -> None:                       # noqa: N802
+        super().keyPressEvent(event)        # emits editingFinished on Return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+
 
 class PrefsDialog(QDialog):
     """Application preferences (M4.5 Part A) — patterned on GuildDraw's
@@ -4179,6 +4233,12 @@ class PrefsDialog(QDialog):
         from guildmodel.core.cam.tooling import TOOL_TYPES
         # staged working copy (name → ToolSpec); committed to the user library on OK.
         self._tool_working = {n: tool_store.spec(n) for n in tool_store.names()}
+        # A custom tool's Id can be changed (2.3.2). `_tool_origin` is each
+        # staged id's id when the dialog opened, so OK can say what was renamed;
+        # `_tool_auto_id` holds the tools added in this sitting whose Id still
+        # follows their Name, until the maker types an Id.
+        self._tool_origin = {n: n for n in self._tool_working}
+        self._tool_auto_id: set = set()
 
         outer = QWidget()
         col = QVBoxLayout(outer)
@@ -4188,7 +4248,8 @@ class PrefsDialog(QDialog):
 
         hint = QLabel("Your tool library. Add, edit, or remove tools here — no file "
                       "editing needed. Shipped tools can be reset; share a set with "
-                      "Import / Export.")
+                      "Import / Export. The Id is the name the Cut tab's tool lists "
+                      "show; a tool you added takes its Id from its Name, or type one.")
         hint.setWordWrap(True)
         hint.setObjectName("mutedSmallLabel")
         col.addWidget(hint)
@@ -4204,8 +4265,20 @@ class PrefsDialog(QDialog):
         form_host = QWidget()
         fl = QFormLayout(form_host)
         self._tw: dict = {}
-        self._tw_name = QLabel("—")
+        self._tw_name = _CommitEdit()        # Enter takes the Id; OK is a click
+        self._tw_name.setToolTip(
+            "The name every tool list shows, and what a project stores. A tool "
+            "you added can be given another: type it here (lower case, digits "
+            "and underscores; anything else becomes an underscore). The open "
+            "project follows, and a project saved under the old Id still finds "
+            "the tool. A shipped tool keeps its Id.")
+        self._tw_name.editingFinished.connect(self._on_tool_id_edited)
         fl.addRow("Id:", self._tw_name)
+        self._tw_id_note = QLabel("")
+        self._tw_id_note.setObjectName("mutedSmallLabel")
+        self._tw_id_note.setWordWrap(True)
+        self._tw_id_note.setVisible(False)
+        fl.addRow("", self._tw_id_note)
         self._tw_display = QLineEdit()
         self._tw_display.textEdited.connect(self._on_tool_field_changed)
         fl.addRow("Name:", self._tw_display)
@@ -4287,7 +4360,10 @@ class PrefsDialog(QDialog):
         block = [self._tw_display, self._tw_type, self._tw_notes, *self._tw.values()]
         for w in block:
             w.blockSignals(True)
+        from guildmodel.gui import tool_store
         self._tw_name.setText(name)
+        self._tw_name.setReadOnly(tool_store.is_shipped(name))
+        self._set_tool_id_note("")
         self._tw_display.setText(spec.display_name)
         self._tw_type.setCurrentText(spec.type)
         for key, sb in self._tw.items():
@@ -4324,21 +4400,121 @@ class PrefsDialog(QDialog):
         if it is not None:
             tag = "" if tool_store.is_shipped(name) else "  (custom)"
             it.setText((d["display_name"] or name) + tag)
+        if name in self._tool_auto_id:
+            # A tool added in this sitting: its Id follows its Name as typed,
+            # so the tool lists never show "new_tool" for a tool that was
+            # named. The Id the maker types ends the following.
+            want = self._unique_tool_key(d["display_name"], own=name)
+            if want != name:
+                self._rekey_tool(name, want)
 
-    def _unique_tool_key(self, base: str) -> str:
-        import re
-        slug = re.sub(r"[^a-z0-9]+", "_", base.lower()).strip("_") or "tool"
+    def _unique_tool_key(self, base: str, own: str | None = None) -> str:
+        """An unused Id from `base`; `own` is the Id the tool has now, which
+        it may keep."""
+        from guildmodel.core.cam.tooling import slug_tool_id
+        from guildmodel.gui import tool_store
+        slug = slug_tool_id(base) or "tool"
         key, i = slug, 2
-        while key in self._tool_working:
+        while key != own and (self._tool_id_owner(key, own) is not None
+                              or tool_store.is_shipped(key)):
             key, i = f"{slug}_{i}", i + 1
         return key
+
+    def _tool_id_owner(self, key: str, own: str | None = None) -> str | None:
+        """The staged tool, other than `own`, that the Id `key` belongs to:
+        the tool of that Id, or the one that went by it (its `formerly`, or
+        its Id when this dialog opened). A project saved under an old Id
+        finds its tool through it, so an old Id is never handed to another
+        tool: `new_tool` renamed and then Add clicked gave a second
+        `new_tool`, and an older project cut with it (2.3.2 sweep). A tool
+        may take its own old Id back, and a deleted tool frees its Ids."""
+        if key != own and key in self._tool_working:
+            return key
+        for name, spec in self._tool_working.items():
+            if name != own and (key in spec.formerly
+                                or self._tool_origin.get(name) == key):
+                return name
+        return None
+
+    def _set_tool_id_note(self, text: str) -> None:
+        self._tw_id_note.setText(text)
+        self._tw_id_note.setVisible(bool(text))
+
+    def _rekey_tool(self, old: str, new: str) -> None:
+        """Give the staged tool `old` the Id `new`, in its place in the list."""
+        self._tool_working = {(new if k == old else k): v
+                              for k, v in self._tool_working.items()}
+        if old in self._tool_origin:
+            self._tool_origin[new] = self._tool_origin.pop(old)
+        if old in self._tool_auto_id:
+            self._tool_auto_id.discard(old)
+            self._tool_auto_id.add(new)
+        for i in range(self._tool_list.count()):
+            it = self._tool_list.item(i)
+            if it.data(Qt.ItemDataRole.UserRole) == old:
+                it.setData(Qt.ItemDataRole.UserRole, new)
+                it.setText((self._tool_working[new].display_name or new) + "  (custom)")
+        if self._current_tool_name() == new:
+            self._tw_name.setText(new)
+
+    def _on_tool_id_edited(self) -> None:
+        """The Id field, on Enter or on leaving it: a custom tool takes the
+        Id typed, made into an id's form; one in use is refused and said."""
+        from guildmodel.core.cam.tooling import slug_tool_id
+        from guildmodel.gui import tool_store
+        name = self._current_tool_name()
+        if name is None:
+            return
+        typed = self._tw_name.text()
+        if typed == name and not self._tw_name.isModified():
+            # in and out with nothing typed is no edit: the Id keeps
+            # following the Name, and an Id written before the rule keeps
+            # its form (the 2.3.2 sweep)
+            return
+        want = slug_tool_id(typed)
+        if tool_store.is_shipped(name) or want == name:
+            self._tw_name.setText(name)
+            if want == name:
+                self._tool_auto_id.discard(name)   # the maker confirmed this Id
+                self._set_tool_id_note("")
+            return
+        if not want:
+            self._tw_name.setText(name)
+            self._set_tool_id_note("An Id needs a letter or a digit.")
+            return
+        owner = self._tool_id_owner(want, own=name)
+        if owner is not None or tool_store.is_shipped(want):
+            self._tw_name.setText(name)
+            if owner is not None and owner != want:
+                self._set_tool_id_note(
+                    f"{want} was the Id of {owner}; older projects still "
+                    f"find that tool by it.")
+            else:
+                self._set_tool_id_note(f"{want} is another tool's Id.")
+            return
+        self._tool_auto_id.discard(name)
+        self._rekey_tool(name, want)
+        self._set_tool_id_note("" if want == typed else f"Written as {want}.")
+
+    def tool_renames(self) -> dict:
+        """Old Id -> new Id for the library's tools renamed in this sitting
+        (a tool added and renamed in one sitting was never anyone's old Id).
+        An old Id that names a tool again, one imported since, is that
+        tool's: a project naming it keeps it."""
+        return {old: new for new, old in self._tool_origin.items()
+                if old != new and new in self._tool_working
+                and old not in self._tool_working}
 
     def _on_tool_add(self) -> None:
         from guildmodel.core.cam.tooling import ToolSpec
         key = self._unique_tool_key("new tool")
         self._tool_working[key] = ToolSpec(display_name="New Tool", type="flat",
                                            diameter_mm=3.0, flutes=2)
+        self._tool_auto_id.add(key)
         self._refresh_tool_list(select=key)
+        # The name is the first thing to give it: selected, ready to type over.
+        self._tw_display.setFocus()
+        self._tw_display.selectAll()
 
     def _on_tool_duplicate(self) -> None:
         name = self._current_tool_name()
@@ -4348,7 +4524,8 @@ class PrefsDialog(QDialog):
         label = src.display_name or name
         key = self._unique_tool_key(label + " copy")
         self._tool_working[key] = src.model_copy(
-            update={"display_name": label + " (copy)", "number": 0})
+            update={"display_name": label + " (copy)", "number": 0, "formerly": []})
+        self._tool_auto_id.add(key)
         self._refresh_tool_list(select=key)
 
     def _on_tool_delete(self) -> None:
@@ -4356,6 +4533,8 @@ class PrefsDialog(QDialog):
         if name is None:
             return
         del self._tool_working[name]
+        self._tool_origin.pop(name, None)
+        self._tool_auto_id.discard(name)
         self._refresh_tool_list()
 
     def _on_tool_reset(self) -> None:
@@ -4412,7 +4591,15 @@ class PrefsDialog(QDialog):
         from guildmodel.core.cam.tooling import ToolSpec
         shipped = tool_store.shipped()
         new_user: dict = {}
+        origin = getattr(self, "_tool_origin", {})
         for name, spec in getattr(self, "_tool_working", {}).items():
+            # A renamed tool keeps the Ids it went by, so a project saved
+            # under one still finds it; its present Id is never among them.
+            was = [o for o in (*spec.formerly, origin.get(name)) if o and o != name]
+            was = list(dict.fromkeys(was))
+            if was != list(spec.formerly):
+                spec = spec.model_copy(update={"formerly": was})
+                self._tool_working[name] = spec
             target = spec.to_yaml()
             if name in shipped:
                 if target != ToolSpec.from_dict(shipped[name]).to_yaml():
@@ -4608,6 +4795,9 @@ class MainWindow(QMainWindow):
         self._draft = DraftParams()
         self._blueprint_worker = None
         self._blueprint_thread: Optional[QThread] = None
+        # one function run under the progress dialog (`_run_job`)
+        self._job_thread: Optional[QThread] = None
+        self._job_worker = None
         self._blueprint_action: str | None = None
         # Every open bumps this, and every build carries the value it started
         # under, so a result for a design that has since been closed is dropped
@@ -4779,6 +4969,17 @@ class MainWindow(QMainWindow):
         # show nothing until the drag stopped. `_drain_pending_rebuild` paces
         # that case at the build's own rate instead.
         self._rebuild_pending = False
+        # Whose model the 3D view holds: (design, part, mesh key), or None
+        # when it holds none. With it the view can keep the part as it last
+        # was while that part's own build runs (`_show_active_3d`).
+        self._shown_part = None
+        self._build_starting = False     # inside a build's own push of the view
+        # The last model a build of the open part handed over, with whose it
+        # is: a settled value drops the caches, and when the state asked for
+        # next is the one this was built from it is put back, not built
+        # again (`_already_built`).
+        self._last_landed = None
+        self._sculpt_host_last = None    # the surface the open part's meshes sit on
         # True while a handle is being dragged. Only silences the per-build log
         # lines: at one to five rebuilds a second a drag would otherwise bury
         # everything else in the log under its own frames.
@@ -6405,23 +6606,32 @@ class MainWindow(QMainWindow):
             nudge(pl, dx, dy)
             self._after_placement_change()
 
-    def _bed_safe_z(self, cam) -> float:
+    def _bed_safe_z(self, cam, placed=None) -> float:
         """Safe rapid height above the tallest obstacle on the bed — the tallest
         stock OR the hold-downs (so rapids clear the screw heads / clamps, M7.12.3).
 
         The stock is the *placed parts'* stock: the front's blank plus its pad
         block, a temple's or a template's blank thickness — the numbers the
-        single-part programs already post against. The bed's zone thickness
-        is the fixture's nominal and is kept as a floor; until 2026-09-26 it
+        single-part programs already post against. The bed's zone thickness,
+        and a sub-zone's (the nosepad block's, since 2.3.2), is the fixture's
+        nominal and is kept as a floor; until 2026-09-26 it
         was the only input, and an 8 mm blank on a 6 mm pad block put every
         rapid of the bed program 1 mm inside the pad block.
+
+        `placed` is ``(kind, zone id)`` for each part the program will place;
+        the nest on hand when not given. A program about to be posted names
+        its own: worked out from the nest of the last program, the first post
+        of a session found no part and cleared the hold-downs alone (the
+        release check of 2026-12-06, 13 mm over a 10 mm front).
         """
+        if placed is None:
+            placed = [(pl.kind, pl.zone_id) for pl in self._bed_placements()]
         tops: list[float] = []
-        for pl in self._bed_placements():
-            z = self._worktable.zone(pl.zone_id) if self._worktable else None
-            if z is not None and z.stock_thickness_mm:
-                tops.append(float(z.stock_thickness_mm))
-            top = self._stock_top_for_kind(pl.kind)
+        for kind, zone_id in placed:
+            z = self._worktable.zone(zone_id) if self._worktable else None
+            if z is not None:
+                tops.extend(z.stock_tops())        # the zone's and its sub-zone's
+            top = self._stock_top_for_kind(kind)
             if top is not None:
                 tops.append(top)
         if self._worktable is not None:
@@ -6507,6 +6717,7 @@ class MainWindow(QMainWindow):
         todo = [ws for ws in targets
                 if not ws.bed_ops or ws.bed_ops.get("key") != self._part_key(ws)]
         self._wt_after_generate = then
+        self._wt_sync = sync                 # the post, inline too
         if not todo:
             self._finish_bed_generate()
             return
@@ -6568,20 +6779,16 @@ class MainWindow(QMainWindow):
         self.append_log("[gcode] Worktable program canceled.")
 
     def _finish_bed_generate(self) -> None:
-        """The second half: the saved placements, the cached ops, one program."""
-        from guildmodel.core.cam.castle_ops import (
-            CastleCamParams, build_tool_settings, op_summaries, write_castle_program,
-        )
-        from guildmodel.core.cam.cuttime import (
-            MachineDynamics, estimate_program, format_report,
-        )
-        from guildmodel.core.cam.layout import (
-            BedPart, build_nest_program, worktable_clearance_violations,
-        )
-        from guildmodel.core.cam.placement import nest_from_placements
-        from guildmodel.core.post import make_post
+        """The second half: the saved placements, the cached ops, one program.
+        Posted on a worker behind the progress dialog (`core.cam.bed_post`:
+        370 ms of the window's thread for a 295 KB program until 2.3.2, C10
+        of the 2026-12-05 hunt); inline when Generate was asked to be."""
+        from guildmodel.core.cam.bed_post import post_bed
+        from guildmodel.core.cam.castle_ops import CastleCamParams
+        from guildmodel.core.cam.layout import BedPart
+        from guildmodel.core.cam.placement import saved_placement
         from guildmodel.core.post.grbl import PostError
-        from guildmodel.core.post.machine import clamp_cam_to_machine, lint_program
+        from guildmodel.core.post.machine import clamp_cam_to_machine
 
         then, self._wt_after_generate = self._wt_after_generate, None
         targets = self._bed_targets()
@@ -6597,9 +6804,7 @@ class MainWindow(QMainWindow):
                                  set(c["contour"]), set(c["drill"]),
                                  component_id=self._component_id(ws)))
         try:
-            nest = nest_from_placements(parts, self._wt_nest, self._worktable)
-            self._nest = nest
-            self._nest_specs = [self._build_spec(self._workspaces.index(ws)) for ws in targets]
+            nest_specs = [self._build_spec(self._workspaces.index(ws)) for ws in targets]
             cam = self.params.cam_params() or CastleCamParams()
             tools_cfg = _tools_cfg()
             machine, mat = self._posting_limits(cam)
@@ -6609,87 +6814,55 @@ class MainWindow(QMainWindow):
             cam, clamp = clamp_cam_to_machine(cam, machine, mat)
             for w in clamp.warnings:
                 self.append_log(f"[gcode] machine: {w}")
-
-            bed = build_nest_program(nest)
-            if not bed.ops:
-                QMessageBox.information(self, "Nothing to cut",
-                                       "The placed parts produced no toolpaths.")
-                return
-            self.append_log(
-                f"[gcode] Worktable: {len(bed.placements)} part(s), {len(bed.ops)} ops, "
-                f"{bed.n_tool_changes} tool change(s) (grouped by tool).")
-
-            tool_settings, ts_warns = build_tool_settings(
-                bed.ops, tools_cfg, default_feed=clamp.feed_rate_mmpm,
-                default_plunge=clamp.plunge_rate_mmpm, default_spindle=clamp.spindle_rpm,
-                machine=machine, tool_feeds=cam.tool_feeds)
-            for w in ts_warns:
-                self.append_log(f"[gcode] tool: {w}")
-
-            # The exact check, op by op, now that the ops exist (M20 §5.2.2):
-            # warnings in the setup sheet and the Inspector.
-            violations = worktable_clearance_violations(
-                bed.ops, self._worktable, skip_op_names=bed.drill_op_names)
-            for vmsg in violations:
-                self.append_log(f"[gcode] WARNING: {vmsg}")
-
-            first_ts = tool_settings[bed.ops[0].tool_name]
-            bed_offset = self._worktable.bed_work_offset()
-            self.append_log(
-                f"[gcode] Bed zero: {self._worktable.zero_label()} · "
-                f"offset ({bed_offset[0]:+.2f}, {bed_offset[1]:+.2f}) mm")
-            post = make_post(machine,
-                job_name="worktable", material=mat_name,
-                tool_diameter_mm=first_ts.diameter_mm, spindle_rpm=first_ts.spindle_rpm,
-                feed_rate_mmpm=first_ts.feed_rate_mmpm,
-                plunge_rate_mmpm=first_ts.plunge_rate_mmpm,
-                safe_z_mm=self._bed_safe_z(cam), work_offset=bed_offset,
-                spindle_spinup_s=machine.spindle_spinup_s)
-            write_castle_program(
-                bed.ops, post, side="Worktable", arc_tol_mm=clamp.arc_tol_mm,
-                contour_stepdown_mm=cam.contour_stepdown_mm,
-                contour_ramp_angle_deg=cam.contour_ramp_angle_deg,
-                contour_lead_in=cam.contour_lead_in,
-                tool_settings=tool_settings, tool_change_mode=machine.tool_change_mode,
-                contour_op_names=bed.contour_op_names, drill_op_names=bed.drill_op_names)
-            text = post.to_string()
-
-            # M-Z1 Z-profile guard. INCIDENT-2026-07-29 was a BED program —
-            # relief built at preview resolution, Z reversing ~50 times per
-            # 100 mm under full acceleration, E-stopped on real hardware. This
-            # is the path that would have caught it.
-            from guildmodel.core.cam.zprofile import (
-                annotate as _z_annotate, measure_program as _z_measure,
-                warnings as _z_warnings)
-            _zprof = _z_measure(text)
-            for w in _z_warnings(_zprof):
-                self.append_log(f"[gcode] ⚠ Z profile: {w}")
-            text = _z_annotate(text, _zprof)
-            self._diag_bed_zprofile = list(_zprof.values())
-            machine_warnings = lint_program(text, machine)
-            for w in machine_warnings:
-                self.append_log(f"[gcode] ⚠ machine: {w}")
-            self._diag_bed_clearance = list(violations)    # feed the Inspector (M7.14)
-            self._diag_bed_lint = list(machine_warnings)
-            self._diag_bed_collisions = []                 # stale until the bed re-sims
-            self._refresh_inspector()
-            report = estimate_program(text, MachineDynamics.from_profile(machine),
-                                      tool_change_seconds=machine.tool_change_seconds)
-            self.append_log("[gcode] Estimated cut time —\n" + format_report(report))
-            rows = op_summaries(bed.ops, feed_rate_mmpm=first_ts.feed_rate_mmpm,
-                                tool_settings=tool_settings)
-        except PostError as exc:
-            # the post's refusals are sentences for the maker (a feed of 0, a
-            # safe Z inside the stock, a tool with no pocket on a changer)
-            self.append_log("[gcode ERROR]\n" + traceback.format_exc())
-            QMessageBox.critical(self, "Worktable program failed",
-                                 f"Could not post the worktable program: {exc}.")
-            return
+            # the parts this program places, by the rule the nest places them
+            zone_ids = {z.id for z in self._worktable.zones}
+            placed = [(part.kind, pl.zone_id) for part in parts
+                      if (pl := saved_placement(part, self._wt_nest, zone_ids)) is not None]
+            safe_z = self._bed_safe_z(cam, placed)
         except Exception:
             self.append_log("[gcode ERROR]\n" + traceback.format_exc())
             QMessageBox.critical(self, "Worktable program failed",
                                  "Could not post the worktable program — see the log.")
             return
+        wt_nest, worktable = self._wt_nest, self._worktable
+        made, exc = self._run_job(
+            "Posting the worktable program", "bedpost",
+            lambda progress: post_bed(parts, wt_nest, worktable, cam=cam, clamp=clamp,
+                                      machine=machine, tools_cfg=tools_cfg,
+                                      material_name=mat_name, safe_z_mm=safe_z,
+                                      progress=progress),
+            inline=bool(getattr(self, "_wt_sync", False)))
+        if exc is not None:
+            # the post's refusals are sentences for the maker (a feed of 0, a
+            # safe Z inside the stock, a tool with no pocket on a changer)
+            self.append_log("[gcode ERROR]\n" + "".join(
+                traceback.format_exception(type(exc), exc, exc.__traceback__)))
+            QMessageBox.critical(
+                self, "Worktable program failed",
+                f"Could not post the worktable program: {exc}." if isinstance(exc, PostError)
+                else "Could not post the worktable program — see the log.")
+            return
+        if made is None:                                   # canceled
+            self.append_log("[gcode] Worktable program canceled.")
+            self._refresh_bed_program_state()
+            return
+        self._nest = made.nest
+        self._nest_specs = nest_specs
+        for line in made.log:
+            self.append_log(line)
+        bed = made.bed
+        if not bed.ops:
+            QMessageBox.information(self, "Nothing to cut",
+                                    "The placed parts produced no toolpaths.")
+            return
+        text, tool_settings, report, rows = made.text, made.tool_settings, made.report, made.rows
+        violations, machine_warnings = made.violations, made.machine_warnings
+        bed_offset = made.bed_offset
+        self._diag_bed_zprofile = list(made.zprofile)
+        self._diag_bed_clearance = list(violations)    # feed the Inspector (M7.14)
+        self._diag_bed_lint = list(machine_warnings)
+        self._diag_bed_collisions = []                 # stale until the bed re-sims
+        self._refresh_inspector()
 
         off_bed = self._parts_off_bed()
         unplaced = [ws.label for ws in self._bed_workspaces() if ws not in targets]
@@ -7665,7 +7838,8 @@ class MainWindow(QMainWindow):
         pairs = [("_import_thread", "_import_worker"), ("_mesh_thread", "_mesh_worker"),
                  ("_gcode_thread", "_gcode_worker"), ("_sim_thread", "_sim_worker"),
                  ("_export_thread", "_export_worker"), ("_nest_thread", "_nest_worker"),
-                 ("_parts_thread", "_parts_worker"), ("_formed_thread", "_formed_worker")]
+                 ("_parts_thread", "_parts_worker"), ("_formed_thread", "_formed_worker"),
+                 ("_job_thread", "_job_worker")]
         for t_name, w_name in pairs:
             thread = getattr(self, t_name, None)
             if thread is None or not thread.isRunning():
@@ -7965,6 +8139,22 @@ class MainWindow(QMainWindow):
         timer.timeout.connect(timer.deleteLater)
         timer.start(0)
 
+    def _add_sculpt_soon(self, path: str, at=None) -> None:
+        """Add a dropped mesh once the loop spins, and after any read that is
+        under way. A timer the window owns, as `_build_on_open` has."""
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+
+        def go() -> None:
+            if self._job_thread is not None:
+                timer.start(150)
+                return
+            timer.deleteLater()
+            self._add_sculpt_from_path(path, at=at)
+
+        timer.timeout.connect(go)
+        timer.start(0)
+
     @staticmethod
     def _droppable_path(mime) -> str | None:
         if not mime.hasUrls():
@@ -8002,7 +8192,10 @@ class MainWindow(QMainWindow):
                         self.view3d.mapFrom(self, event.position().toPoint()))
             except Exception:                                # noqa: BLE001
                 at = None
-            self._add_sculpt_from_path(p, at=at)
+            # after the drop has returned: the file manager waits for it, and
+            # a large mesh is seconds of reading (it stood still with the
+            # window until 2026-12-05)
+            self._add_sculpt_soon(p, at)
             return
         if self._confirm_discard():
             self.open_path(p)
@@ -8220,6 +8413,15 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Open failed", f"{path.name}:\n{exc}")
             return
         proj = bundle.project
+        # A tool renamed in Preferences ▸ Tools since this project was saved:
+        # the project's uses of the old Id are read as the tool's present one,
+        # before the tabs look the names up.
+        from guildmodel.core.cam.tooling import rename_tools
+        from guildmodel.gui import tool_store
+        renamed = tool_store.renamed()
+        if renamed and rename_tools(proj, renamed):
+            self.append_log(f"[project] {path.name}: a tool it names has a new Id "
+                            "in this library; the project follows it.")
         if bundle.gdraw_bytes:
             # The drawing is read before anything here changes: one that did
             # not parse left the window half opened, the old design under the
@@ -8354,6 +8556,22 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ preferences
 
+    def _follow_tool_renames(self, renames: dict) -> int:
+        """A tool's Id changed in Preferences ▸ Tools (old Id -> new): every
+        part of the open project that names the old Id names the new one, the
+        parts not on screen included. The dock's own lists follow in
+        `refresh_tool_lists`. Returns how many uses changed."""
+        if not renames:
+            return 0
+        from guildmodel.core.cam.tooling import rename_tools
+        n = 0
+        for ws in self._workspaces:
+            for attr in ("castle_params", "temple_params", "block_params"):
+                n += rename_tools(getattr(ws, attr, None), renames)
+        for old, new in renames.items():
+            self.append_log(f"[tools] {old} is now {new}.")
+        return n
+
     def _open_preferences(self) -> None:
         current = {**self._prefs, "dark_mode": self._dark_mode}
         dlg = PrefsDialog(current, self)
@@ -8368,7 +8586,15 @@ class MainWindow(QMainWindow):
             prefs_mod.save(self._prefs)
             return
         p = dlg.to_prefs()
+        tool_renames = dlg.tool_renames()
+        if tool_renames:
+            # The Parts page was built before the Id changed and still names
+            # the old one; left so, the stored default would be dropped as a
+            # tool the library no longer has.
+            from guildmodel.core.cam.tooling import rename_tools
+            rename_tools(p.get("part_defaults"), tool_renames)
         old_preview_res = self._prefs["preview_resolution_mm"]
+        kernel_was = self._model_kernel()
         scale_changed = p.get("ui_scale") != self._prefs.get("ui_scale")
         font_changed = p.get("ui_font") != self._prefs.get("ui_font")
         appearance_changed = any(
@@ -8413,8 +8639,10 @@ class MainWindow(QMainWindow):
             self._rebuild_toolbar()
 
         # The tool library may have changed (Preferences ▸ Tools) — refresh every
-        # tool combo so new/edited tools appear without a restart (M7.8).
-        self.params.refresh_tool_lists()
+        # tool combo so new/edited tools appear without a restart (M7.8). A
+        # tool whose Id changed takes the open project's uses of it along.
+        self._follow_tool_renames(tool_renames)
+        self.params.refresh_tool_lists(renamed=tool_renames)
 
         # Appearance (viewport preset / light rig / model color / path palette):
         # push into the theme module, then refresh every surface. A dark-mode
@@ -8430,12 +8658,53 @@ class MainWindow(QMainWindow):
             self._recolor_toolpath_table(
                 self.canvas.recolor_toolpaths(theme.toolpath_colors()))
         self.params.set_model_kernel(self._model_kernel())
+        kernel_changed = self._model_kernel() != kernel_was
+        if kernel_changed:
+            # Every built front is the old kernel's: its picture, its edges,
+            # its verdict and a program posted from it stayed on screen until
+            # the next edit (2.3.2).
+            self._drop_front_builds()
         if p["preview_resolution_mm"] != old_preview_res:
             # Cached stage meshes were built at the old resolution.
             self._stage_cache.clear()
             self._edge_cache.clear()
+        if kernel_changed or p["preview_resolution_mm"] != old_preview_res:
             if self.stack.currentIndex() == 1 and self._castle_ready():
                 self._rebuild_timer.start()
+
+    def _drop_front_builds(self) -> None:
+        """Forget every frame front's built model, with what was read off it
+        (the verdict, the formed view's source, a stored program): the model
+        kernel changed, and a front is what a kernel builds. A temple and a
+        template are built the same way by any kernel and keep theirs."""
+        from guildmodel.core.project.schema import ComponentKind
+        active = self._active_ws
+        if not self._workspaces:
+            fronts_active = not self._active_is_flat()      # a plain drawing: one front
+        else:
+            fronts_active = (0 <= active < len(self._workspaces)
+                             and self._workspaces[active].kind == ComponentKind.FRAME_FRONT)
+        for i, ws in enumerate(self._workspaces):
+            if ws.kind != ComponentKind.FRAME_FRONT or i == active:
+                continue
+            ws.stage_cache.clear()
+            ws.edge_cache.clear()
+            ws.mesh_built = False
+            ws.mesh_verdict = None
+            ws.verdict_mesh = None
+            ws.program_stored = False
+            ws.program_fresh = False
+        if fronts_active:
+            self._stage_cache.clear()
+            self._edge_cache.clear()
+            self._mesh_built = False
+            self._mesh_verdict = None
+            self._verdict_mesh = None
+            self._drop_formed_caches()
+            self._invalidate_program()
+            if self.stack.currentIndex() == 1:
+                self._show_active_3d()          # nothing built: the viewer says so
+            self._refresh_readiness()
 
     # ------------------------------------------------------------------ connections
 
@@ -8458,6 +8727,7 @@ class MainWindow(QMainWindow):
         self.params.sculpts_changed.connect(self._mark_dirty)
         self.params.castle_sliding.connect(self._on_castle_sliding)
         self.params.stock_changed.connect(self._on_stock_changed)
+        self.params.stock_sliding.connect(self._on_stock_sliding)
         self.params.zone_hovered.connect(self._on_zone_hover)
         self.params.cam_changed.connect(self._on_cam_changed)
         self.params.temples_link_requested.connect(self._on_temples_link_requested)
@@ -8741,6 +9011,16 @@ class MainWindow(QMainWindow):
         """
         mesh = self._stage_cache.get(self._active_mesh_key())
         if mesh is None:
+            if self._shown_part == self._open_part_key() and self._rebuild_in_hand():
+                # The part as it last was, until its build lands (2026-12-05,
+                # the report's C1). A change clears the caches first and
+                # builds after, and emptying the viewer between the two left
+                # it blank for the whole of every rebuild, the overlay of
+                # *Move on the part* gone with it. `_settle_kept_picture`
+                # takes the picture down if the build ends with nothing.
+                return
+            self._shown_part = None
+            self._sculpt_host_last = None
             self.view3d.clear()
             # Nothing on screen to have an opinion about. Without this, the
             # verdict from whichever component was shown last would keep
@@ -8748,6 +9028,13 @@ class MainWindow(QMainWindow):
             self._mesh_verdict = None
             self._refresh_inspector()
             return
+        if (self._active_is_flat() and self._built_from(mesh) is not None
+                and not self._rebuild_in_hand() and self.stack.currentIndex() != 1
+                and not self._cached_is_current()):
+            # A flat part changed while the 2D view was up: no build was
+            # started for it (nobody was looking) and its old model stayed in
+            # the cache, to be shown as the part. Shown, and built behind it.
+            self._rebuild_timer.start()
         zero, _ = self._active_program_zero_3d()
         edges = self._edge_cache.get(self._active_mesh_key())
         forming = self._forming_applies()
@@ -8761,11 +9048,47 @@ class MainWindow(QMainWindow):
         else:
             self.view3d.show_mesh(mesh, stock=self.params.castle_params().stock,
                                   program_zero=zero, edges=edges)
+        self._note_shown(mesh)
         self._set_mesh_verdict(mesh)
         if forming:
             self._show_formed()
         elif draft:
             self._show_draft()
+
+    def _open_part_key(self) -> tuple:
+        """What names the open part's model: the design, the part, the mesh."""
+        return (getattr(self, "_design_token", 0), self._active_ws, self._active_mesh_key())
+
+    def _note_shown(self, mesh) -> None:
+        """The viewer now holds the open part's model: whose picture it is,
+        and the surface that part's meshes sit on (its own without them when
+        it has any, which `Viewer3D.show_mesh` took from the same place)."""
+        self._shown_part = self._open_part_key()
+        host = (getattr(mesh, "metadata", None) or {}).get("sculpt_host")
+        self._sculpt_host_last = host if host is not None else mesh
+
+    def _rebuild_in_hand(self) -> bool:
+        """A build of the open part is starting, running, or owed once the
+        debounce or the build before it ends."""
+        if self._build_starting or self._rebuild_pending or self._rebuild_timer.isActive():
+            return True
+        if not self._mesh_busy():
+            return False
+        worker = getattr(self, "_mesh_worker", None)
+        if getattr(worker, "_design_token", None) != getattr(self, "_design_token", 0):
+            return False
+        parts = getattr(worker, "_design_parts", None)
+        if parts is not None:
+            return self._active_ws in parts
+        return getattr(worker, "_design_ws", None) == self._active_ws
+
+    def _settle_kept_picture(self) -> None:
+        """A build has ended. If the open part has no model and none is
+        coming (the build failed, or was canceled), the picture kept through
+        it is of a part that no longer is: it goes."""
+        if (self._shown_part is not None and not self._on_worktable_tab()
+                and not self._has_active_3d() and not self._rebuild_in_hand()):
+            self._show_active_3d()
 
     # -------------------------------------------------------- component notebook
 
@@ -9218,6 +9541,10 @@ class MainWindow(QMainWindow):
             self._active_sim_removal = None
             self._active_sim_report = None
             self._drop_formed_caches()       # they belonged to the part we left (M18)
+            # *Move on the part* belongs to the part left behind. It used to
+            # untick itself at every move, so this was rarely met; now that
+            # it stays on, its overlay would be drawn over the next part.
+            self.params.put_sculpt_drag_away()
         self._active_ws = index
         ws = self._workspaces[index]
         # The tab bar first: `_switch_view` asks whether the Worktable tab is
@@ -9309,11 +9636,23 @@ class MainWindow(QMainWindow):
         if not from_project:
             self._seed_draft_defaults(workspaces)      # the draft view (2.3)
             # A new project's blanks are the ones the drawing was made against.
+            from guildmodel.core.project.schema import ComponentKind
             from guildmodel.gui.component_workspace import seed_blank_from_guides
             for w in workspaces:
                 seeded = seed_blank_from_guides(w)
                 if seeded:
                     self.append_log(f"[stock] {w.label}: {seeded}, from the drawing's guides")
+            # linked only when the guides left the temples alike: temples drawn
+            # on different blanks, linked, gave one's blank to the other on the
+            # first edit (2.3.2 sweep)
+            temples = [w for w in workspaces if w.enabled and w.kind in (
+                ComponentKind.TEMPLE_RIGHT, ComponentKind.TEMPLE_LEFT)]
+            first = self._temple_shared_settings(temples[0]) if temples else None
+            if any(self._temple_shared_settings(w) != first for w in temples[1:]):
+                self._temples_linked = False
+                self.append_log("[temple] The drawing's temples are drawn on different "
+                                "blanks, so they open unlinked; link them from the dock "
+                                "to make them alike.")
         self._part_defaults_offered = set()
         self._tool_feeds_offered = None
         self._inject_gdraw_engraving(workspaces)
@@ -9737,6 +10076,54 @@ class MainWindow(QMainWindow):
             self._progress_dialog.setLabelText(label)
             self._progress_dialog.setValue(pct)
 
+    def _run_job(self, title: str, owner: str, fn, *, inline: bool = False):
+        """Run `fn(progress)` on a worker thread under the progress dialog and
+        hand back what it made: the caller reads on as if it had called `fn`,
+        the window keeps painting meanwhile, and Cancel stops the job at its
+        next stage.
+
+        Returns `(result, None)`; `(None, exc)` when `fn` raised; `(None,
+        None)` when the maker canceled. The dialog is window-modal, so the
+        maker starts nothing else from the window while the job runs; what
+        was already on its way (a build landing) is handled as it comes.
+        `inline` runs `fn` here and now instead, for a job known to be quick
+        (no dialog flashed for a twentieth of a second).
+        """
+        if inline:
+            try:
+                return fn(lambda label, frac: None), None
+            except _Canceled:
+                return None, None
+            except Exception as exc:                         # noqa: BLE001
+                return None, exc
+        if self._job_thread is not None:                     # one at a time
+            return None, None
+        from PySide6.QtCore import QEventLoop
+        out: dict = {}
+        worker = _JobWorker(fn)
+        thread = QThread()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        loop = QEventLoop()
+        worker.stage.connect(self._on_stage)
+        # (plain callables: run on the worker's thread, which only fills a dict)
+        worker.finished.connect(lambda result: out.__setitem__("result", result))
+        worker.error.connect(lambda exc: out.__setitem__("error", exc))
+        for sig in (worker.finished, worker.error, worker.canceled):
+            sig.connect(thread.quit)
+        thread.finished.connect(loop.quit)
+        dlg = self._open_progress(title, owner)
+        dlg.canceled.connect(worker.cancel, Qt.ConnectionType.DirectConnection)
+        self._job_thread, self._job_worker = thread, worker
+        try:
+            thread.start()
+            loop.exec()
+            thread.wait()
+        finally:
+            self._close_progress(owner)
+            self._job_thread = self._job_worker = None
+        return out.get("result"), out.get("error")
+
     def _close_progress(self, owner: str) -> None:
         """Close the progress dialog if ``owner``'s job opened it.
 
@@ -9943,7 +10330,7 @@ class MainWindow(QMainWindow):
         specs = [self._build_spec(i) for i in targets]
         n = len(specs)
         self._act_build.setEnabled(False)
-        self._switch_view(1)
+        self._push_view_for_build(self._active_ws in targets)
         self.append_log(f"[3D] Building {n} part model{'s' if n != 1 else ''}…")
 
         for spec in specs:
@@ -9964,6 +10351,12 @@ class MainWindow(QMainWindow):
         self._mesh_worker.error.connect(self._mesh_thread.quit)
         self._mesh_worker.canceled.connect(self._mesh_thread.quit)
         self._stamp_build(self._mesh_worker, self._mesh_thread)
+        self._mesh_worker._design_parts = frozenset(targets)
+        from guildmodel.gui.mesh_build import spec_digest
+        self._mesh_worker._spec_digests = {
+            spec["index"]: spec_digest(spec, resolution=self._mesh_worker.resolution,
+                                       kernel=self._mesh_worker.kernel)
+            for spec in specs}
         if not quiet:
             self._mesh_worker.stage.connect(self._on_stage)
             dlg = self._open_progress("Building 3D models", "mesh")
@@ -9975,6 +10368,9 @@ class MainWindow(QMainWindow):
         if not self._multi_build_is_current():
             return                            # the workspaces are another design's now
         ws = self._workspaces[i]
+        digest = getattr(self._mesh_worker, "_spec_digests", {}).get(i)
+        if digest is not None:
+            mesh.metadata["built_from"] = digest
         if ws.castle_ready:
             key = ws.stage
             ws.stage_cache[key] = mesh            # shared with self._stage_cache iff active
@@ -10106,26 +10502,46 @@ class MainWindow(QMainWindow):
                     out[f.id] = bytes(data)
         return out
 
-    def _sculpt_source(self, feature):
+    def _sculpt_source(self, feature, like=None):
         """The loaded `SculptSource` for a record, with its flat back found
-        once and kept on it; None when the bytes are not in hand."""
+        once and kept on it; None when the bytes are not in hand. A record
+        with a tolerance has the whole reading simplified to it, made from
+        the reading in hand and never from the file again; `like` is the
+        copy it replaces, whose seat the new one takes."""
         from guildmodel.core.model.kernel import ManifoldError
-        from guildmodel.core.model.sculpt import flat_back, load_sculpt
+        from guildmodel.core.model.sculpt import (_same_back, flat_back, loaded_sculpt,
+                                                  remember_sculpt)
         cache = getattr(self, "_sculpt_cache", None)
         if cache is None:
             cache = self._sculpt_cache = {}
-        src = cache.get(feature.source_sha256)
+        tol = round(float(feature.simplify_tol), 9)
+        key = (feature.source_sha256, tol)
+        src = cache.get(key)
         if src is None:
+            whole = cache.get((feature.source_sha256, 0.0)) if tol > 0 else None
             data = self._sculpt_sources().get(feature.source_sha256)
-            if not isinstance(data, (bytes, bytearray)):
+            if whole is None and not isinstance(data, (bytes, bytearray)):
                 return None
             try:
-                src = load_sculpt(bytes(data), feature.source_name,
-                                  simplify_tol=feature.simplify_tol)
-                src.back = flat_back(src.mesh)[0]
+                if whole is not None:
+                    # the window's own reading: the store may have let it go
+                    src = whole.simplified(tol)
+                    remember_sculpt(src)                     # the builds take this one
+                else:
+                    # the one a build read, when a build got there first (a
+                    # reopened project): reading a large file twice is minutes
+                    src = loaded_sculpt(data, feature.source_name,
+                                        simplify_tol=feature.simplify_tol,
+                                        sha256=feature.source_sha256)
+                if src.back is None:
+                    seat = getattr(like, "back", None)
+                    if seat is not None:
+                        src.back = _same_back(src.mesh, seat)
+                    if src.back is None:
+                        src.back = flat_back(src.mesh)[0]
             except (ManifoldError, ValueError):
                 return None                   # bytes that no longer load, or no back
-            cache[feature.source_sha256] = src
+            cache[key] = src
         return src
 
     def _sculpt_host_mesh(self):
@@ -10139,6 +10555,8 @@ class MainWindow(QMainWindow):
             host = getattr(mesh, "metadata", {}).get("sculpt_host") or mesh
             self._sculpt_host_last = host
             return host
+        # this part's, kept through its rebuild; a change of part drops it
+        # (`_show_active_3d`), so an unbuilt part is never read off the last
         return getattr(self, "_sculpt_host_last", None)
 
     def _sculpt_target(self, feature, point_xy=None):
@@ -10232,14 +10650,19 @@ class MainWindow(QMainWindow):
             normal=[float(v) for v in target.normal], overlap_mm=float(overlap)))
         return feature.with_transform(T).model_copy(update={"mount": new_mount})
 
+    #: A file smaller than this is read where it is asked for (ten thousand
+    #: triangles, a few hundredths of a second); a larger one on a worker,
+    #: under the progress dialog.
+    SCULPT_READ_INLINE_BYTES = 500_000
+
     def _add_sculpt_from_path(self, path: str, at=None) -> None:
         """An STL from a drop or the dialog: loaded, repaired, sized to the
         frame, and snapped to the back of the frame at `at` — the surface
         point and normal under the cursor when it was dropped on the model
-        — or at the frame's center."""
-        import numpy as np
+        — or at the frame's center. The reading, the back and the copy for
+        the placed size are made off this thread (`_run_job`)."""
+        from guildmodel.core.model import sculpt as _sculpt
         from guildmodel.core.model.kernel import ManifoldError
-        from guildmodel.core.model.sculpt import SIMPLIFY_ABOVE, flat_back, load_sculpt
         from guildmodel.core.project.schema import SculptFeature, SculptMount
         ws = self._sculpt_ws()
         if ws is None or not self._sculpt_ready(ws):
@@ -10247,40 +10670,61 @@ class MainWindow(QMainWindow):
                 self, "Embossing",
                 "Open a frame front or a temple first; a mesh sits on the part.")
             return
+        if self._job_thread is not None:
+            self.status_lbl.setText("A mesh is being read; add the next when it is in")
+            return
+        name = Path(path).name
         try:
             data = Path(path).read_bytes()
-            src = load_sculpt(data, Path(path).name)
-        except (ManifoldError, OSError, ValueError) as exc:
-            self._report_failure("Mesh import", "emboss", f"{Path(path).name}: {exc}")
+        except OSError as exc:
+            self._report_failure("Mesh import", "emboss", f"{name}: {exc}")
             return
-        tol = 0.0
-        if src.triangles > SIMPLIFY_ABOVE:
+        size = self.SCULPT_DEFAULT_SIZE_MM
+        # read once: the build that follows, and every build after a change
+        # to it, takes this reading (or the copy made from it here)
+        reading, exc = self._run_job(
+            f"Reading {name}", "sculpt",
+            lambda progress: _sculpt.read_for_placing(data, name, size, progress=progress),
+            inline=len(data) < self.SCULPT_READ_INLINE_BYTES)
+        if exc is not None:
+            if not isinstance(exc, (ManifoldError, OSError, ValueError)):
+                # not a file's fault: the whole of it to the log
+                self.append_log("[ERROR] Mesh import:\n" + "".join(
+                    traceback.format_exception(type(exc), exc, exc.__traceback__)))
+            # (a mesh with no face to mount on raised out of Add: the 2.0 bug hunt)
+            self._report_failure("Mesh import", "emboss", f"{name}: {exc}")
+            return
+        if reading is None:                                  # canceled
+            self.status_lbl.setText(f"{name} was not added")
+            return
+        if self._sculpt_ws() is not ws:                      # the part changed meanwhile
+            return
+        src, tol = reading.full, 0.0
+        if reading.copy is not None:
+            across = min(src.extent_mm, size)
             ans = QMessageBox.question(
-                self, "A large sculpt",
-                f"{Path(path).name} has {src.triangles:,} triangles. Simplify it to "
-                "0.02 mm? The tolerance is recorded with the sculpt.",
+                self, "A dense mesh",
+                f"{name} has {src.triangles:,} triangles and is placed {across:.0f} mm "
+                f"across. Simplified to {_sculpt.SIMPLIFY_PLACED_MM:g} mm at that size it "
+                f"has {reading.copy.triangles:,}, and every change to it is quicker.\n\n"
+                "Use the simplified mesh? The file is kept whole in the project, and the "
+                "mesh is made from it again when Size changes.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if ans == QMessageBox.StandardButton.Yes:
-                tol = 0.02
-                src = src.simplified(tol)                    # the repair kept, no second read
-        try:
-            src.back = flat_back(src.mesh)[0]
-        except ManifoldError as exc:
-            # a sculpt with no face to mount on raised out of Add (the 2.0 bug hunt)
-            self._report_failure("Mesh import", "emboss", f"{Path(path).name}: {exc}")
-            return
+                src, tol = reading.copy, reading.tol         # the builds take the same copy
         ws.sculpt_sources[src.sha256] = data
         cache = getattr(self, "_sculpt_cache", None)
         if cache is None:
             cache = self._sculpt_cache = {}
-        cache[src.sha256] = src
+        cache[(src.sha256, 0.0)] = reading.full
+        cache[(src.sha256, round(float(tol), 9))] = src
         # a crest the size of the frame is scaled to fit it; Size says what it is
         extent = src.extent_mm
         scale = 1.0
-        if extent > self.SCULPT_DEFAULT_SIZE_MM:
-            scale = self.SCULPT_DEFAULT_SIZE_MM / extent
+        if extent > size:
+            scale = size / extent
         feature = SculptFeature(
-            id="", label=Path(path).stem, source_name=Path(path).name,
+            id="", label=Path(path).stem, source_name=name,
             source_sha256=src.sha256, simplify_tol=tol, triangles=src.triangles,
             height_mm=src.height_mm, extent_mm=extent, scale=scale,
             mount=SculptMount(face="posterior"))
@@ -10290,17 +10734,47 @@ class MainWindow(QMainWindow):
             target = self._sculpt_target(feature)
         feature = self._place_sculpt(feature, src, target, read_sag=True)
         row = self.params.add_sculpt(feature)
-        notes = "; ".join(src.notes())
+        notes = "; ".join(src.notes(scale))
         where = {"posterior": "the back", "anterior": "the front", "rim": "the rim"}
-        self.append_log(f"[emboss] {Path(path).name}: {src.triangles:,} triangles, "
+        self.append_log(f"[emboss] {name}: {src.triangles:,} triangles, "
                         f"{src.volume:.1f} mm³, {extent:.1f} mm across, relief "
                         f"{src.height_mm:.2f} mm high" + (f" ({notes})" if notes else "")
                         + (f"; scaled to {feature.size_mm:.0f} mm" if scale != 1.0 else "")
                         + f"; snapped to {where.get(target.face, target.face)}, sunk "
                         f"{feature.mount.overlap_mm:.2f} mm")
-        self.params.set_sculpt_info(row, f"{src.triangles:,} triangles"
-                                    + (f"; {notes}" if notes else ""))
+        if src.back is not None and src.back.bounding:
+            self.append_log(f"[emboss] {name} has no flat face to sit on: it is seated on "
+                            "the side of its box across its thinnest axis. Flip turns it "
+                            "over; Spin and a drag on the part place it from there.")
+        self.params.set_sculpt_info(row, self._sculpt_info(src, feature))
         self._mark_dirty()
+
+    @staticmethod
+    def _sculpt_info(src, feature) -> str:
+        """The panel's line under a mesh: its triangles and what import did."""
+        notes = "; ".join(src.notes(feature.scale))
+        return f"{src.triangles:,} triangles" + (f"; {notes}" if notes else "")
+
+    def _with_placed_tolerance(self, row: int, feature):
+        """A simplified record at the tolerance of the size it now has
+        (`placed_tolerance`: a hundredth of a millimeter on the part). The
+        tolerance is in the file's units, so it follows Size; it moves by
+        half octaves, so a nudge keeps the working copy. A record never
+        simplified stays whole."""
+        from guildmodel.core.model.sculpt import placed_tolerance
+        if feature.simplify_tol <= 0:
+            return feature
+        tol = placed_tolerance(feature.scale)
+        if abs(tol - feature.simplify_tol) <= 1e-9 * tol:
+            return feature
+        was = self._sculpt_source(feature)
+        follows = feature.model_copy(update={"simplify_tol": tol})
+        src = self._sculpt_source(follows, like=was)
+        if src is None:
+            return feature
+        follows = follows.model_copy(update={"triangles": src.triangles})
+        self.params.set_sculpt_info(row, self._sculpt_info(src, follows))
+        return follows
 
     def _on_sculpt_add(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -10315,6 +10789,8 @@ class MainWindow(QMainWindow):
         import numpy as np
         from guildmodel.core.model.sculpt import SnapTarget
         f = self.params.sculpt_at(row)
+        if f is not None:
+            f = self._with_placed_tolerance(row, f)
         src = self._sculpt_source(f) if f is not None else None
         if src is None:
             return
@@ -10368,22 +10844,38 @@ class MainWindow(QMainWindow):
         self._refresh_sculpt_overlay(row)
 
     def _drag_target(self, feature, src, point, normal, offset):
-        """Where a dragged sculpt goes for the surface under the cursor: the
-        cursor's hit shifted by the grab offset, read again on the host
-        along the face's own axis so the leading face sits on the surface
-        there; on a wall, the hit itself."""
+        """Where a dragged sculpt goes for the cursor's point: on the face
+        *Snap to* names, never another. On the two faces the point, shifted
+        by the grab offset, is read again on the host along the face's axis
+        so the leading face sits on the surface there; on the rim, the hit
+        itself, on a wall only. None when the cursor gives no place on that
+        face (the sculpt stays where it is).
+
+        The face was chosen from the surface under the cursor until the
+        maker's report of 2026-12-06: in the usual view from above, a
+        sculpt set to the anterior went back to the posterior at the first
+        move, and seen from below at a slant it hopped onto the lens walls
+        it crossed. A face is changed with *Snap to*; a record with no
+        known face still takes the one its normal names."""
         import numpy as np
         from guildmodel.core.model.kernel import surface_z_at
         from guildmodel.core.model.sculpt import SnapTarget
         target = self._picked_target(point, normal)
-        face = target.face
+        face = feature.mount.face
+        if face not in ("posterior", "anterior", "rim"):
+            face = target.face
+        if face == "rim":
+            return target if target.face == "rim" else None
         host = self._sculpt_host_mesh()
-        if face in ("posterior", "anterior") and host is not None:
+        if host is not None:
             xy = (target.point + np.asarray(offset, dtype=float))[:2]
             z = surface_z_at(host, [xy], face="top" if face == "posterior" else "bottom")[0]
             if np.isfinite(z):
-                return SnapTarget(face, np.array([xy[0], xy[1], float(z)]), target.normal)
-        return target
+                axis = np.array([0.0, 0.0, 1.0 if face == "posterior" else -1.0])
+                return SnapTarget(face, np.array([xy[0], xy[1], float(z)]), axis)
+        # the offset carried it off the part (grabbed near an edge), or no
+        # host yet: the point itself, when it is on the face
+        return target if target.face == face else None
 
     def _refresh_sculpt_overlay(self, row: int) -> None:
         """The overlay on the selected sculpt, with the drag's arithmetic:
@@ -10398,11 +10890,16 @@ class MainWindow(QMainWindow):
         if src is None:
             self.view3d.clear_sculpt_overlay()
             return
-        T0 = f.transform_matrix()
-        placed = src.mesh.copy()
-        placed.apply_transform(T0)
-        anchor = (np.asarray(f.mount.point, dtype=float) if f.mount.point and len(f.mount.point) == 3
-                  else np.asarray(placed.bounds, dtype=float).mean(axis=0))
+        # The source as it was read, drawn under the placement: the viewer
+        # prepares its picture once and a move is a matrix (copying the mesh,
+        # transforming it and shading it again was 0.45 s a change on a
+        # large relief, on the window's thread).
+        T0 = np.asarray(f.transform_matrix(), dtype=float).reshape(4, 4)
+        if f.mount.point and len(f.mount.point) == 3:
+            anchor = np.asarray(f.mount.point, dtype=float)
+        else:
+            mid = np.append(np.asarray(src.mesh.bounds, dtype=float).mean(axis=0), 1.0)
+            anchor = (T0 @ mid)[:3]
         try:
             T0_inv = np.linalg.inv(T0)
         except np.linalg.LinAlgError:
@@ -10410,6 +10907,8 @@ class MainWindow(QMainWindow):
 
         def preview(point, normal, offset, r=row, feature=f, source=src, inv=T0_inv):
             target = self._drag_target(feature, source, point, normal, offset)
+            if target is None:
+                return None                     # no place on its face: it stays
             m = feature.mount
             T = mount_transform(source.back, target,
                                 overlap_mm=0.0 if m.flush else m.overlap_mm,
@@ -10420,17 +10919,22 @@ class MainWindow(QMainWindow):
         def commit(point, normal, offset, r=row):
             self._on_sculpt_dropped(r, point, normal, offset)
 
-        self.view3d.show_sculpt_overlay(placed, anchor, preview, commit)
+        # the drag keeps to the face Snap to names (see _drag_target)
+        self.view3d.show_sculpt_overlay(src.mesh, anchor, preview, commit, pose=T0,
+                                        face=f.mount.face)
 
     def _on_sculpt_dropped(self, row: int, point, normal, offset) -> None:
         """The drag let go on the model: the sculpt is re-seated where the
-        cursor left it, on the face the surface normal there names, and the
-        model rebuilds."""
+        cursor left it, on its own face (`_drag_target`), and the model
+        rebuilds."""
         f = self.params.sculpt_at(row)
         src = self._sculpt_source(f) if f is not None else None
         if src is None:
             return
         target = self._drag_target(f, src, point, normal, offset)
+        if target is None:
+            self._refresh_sculpt_overlay(row)            # back where it sits
+            return
         placed = self._place_sculpt(f, src, target, read_sag=True)
         self.params.set_sculpt(row, placed)
         where = {"posterior": "the back", "anterior": "the front", "rim": "the rim"}
@@ -10443,12 +10947,18 @@ class MainWindow(QMainWindow):
 
     def _report_sculpts(self, mesh) -> None:
         """After a build with sculpts: what a three-axis tool cannot reach,
-        an emboss left clear of the frame, a deboss that touches nothing."""
+        an emboss left clear of the frame, a deboss that touches nothing.
+        The figures are the worker's (`_sculpt_report`); this only says them."""
         sculpts = [f for f in self.params.sculpts() if f.enabled]
         if not sculpts:
             return
-        for note in getattr(mesh, "metadata", {}).get("emboss_notes") or []:
+        for note in (getattr(mesh, "metadata", None) or {}).get("emboss_notes") or []:
             self.append_log(f"[emboss] {note}")
+        report = self._sculpt_report(mesh, sculpts)
+        for fault in report.faults:
+            # said, never swallowed: a bare `except` here kept the deboss
+            # notice silent from 2.3.0 to 2.3.1
+            self.append_log(f"[emboss] {fault}")
         row = self.params.sculpt_list.currentRow()
         if row < 0:
             return
@@ -10460,44 +10970,52 @@ class MainWindow(QMainWindow):
                             "pieces. Lower it (Sink), or Re-snap it to the surface.")
             self.params.set_sculpt_info(row, "Clear of the part: lower it or re-snap")
             return
-        try:
-            self._report_deboss_contact(mesh, sculpts, row)
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
-            from guildmodel.core.model.sculpt import undercuts
-            rep = undercuts(mesh, max(0.3, float(self._prefs.get("preview_resolution_mm", 0.3))))
-        except Exception:                                    # noqa: BLE001
+        idle = self._report_deboss_contact(report, row)
+        rep = report.undercut
+        if rep is None:
             return
         if rep:
             self.append_log(f"[emboss] {rep.area_mm2:.1f} mm² of the sculpted surface faces "
                             "down between the envelopes: a three-axis tool cannot reach "
                             "it, and the program cuts the envelope over it.")
+        if idle:
+            return              # the row says it cuts nothing; that is the news
+        if rep:
             self.params.set_sculpt_info(row, f"Undercut: {rep.area_mm2:.1f} mm² unreachable")
         else:
             self.params.set_sculpt_info(row, "No undercut: every face is reachable")
 
-    def _report_deboss_contact(self, mesh, sculpts, row: int) -> None:
+    def _sculpt_report(self, mesh, sculpts):
+        """The build's own report (`mesh_build.judge_mesh` leaves it on the
+        mesh), or, for a mesh that came without one, the same worked out
+        here."""
+        report = (getattr(mesh, "metadata", None) or {}).get("sculpt_report")
+        if report is not None:
+            return report
+        from guildmodel.core.model.sculpt import sculpt_report
+        sources = {}
+        for f in sculpts:
+            if f.op == "deboss" and f.source_sha256 not in sources:
+                src = self._sculpt_source(f)
+                if src is not None:
+                    sources[f.source_sha256] = src
+        return sculpt_report(mesh, sculpts, sources,
+                             float(self._prefs.get("preview_resolution_mm", 0.3)))
+
+    def _report_deboss_contact(self, report, row: int) -> bool:
         """A deboss that does not touch the frame cuts nothing: said once per
-        build, with the gap, for the selected sculpt."""
-        from guildmodel.core.model.sculpt import (HOVER_MM, apply_transform, contact_gap,
-                                                  manifold_from_arrays)
-        debosses = [s for s in sculpts if s.op == "deboss"]
-        if not debosses:
-            return
+        build, with the gap, for the selected sculpt. True when it was said."""
+        from guildmodel.core.model.sculpt import HOVER_MM
         f = self.params.sculpt_at(row)
-        if f is None or f.op != "deboss":
-            return
-        src = self._sculpt_source(f)
-        if src is None:
-            return
-        host = manifold_from_arrays(mesh.vertices, mesh.faces)
-        placed = apply_transform(src.manifold, f.transform_matrix())
-        gap = contact_gap(host, placed)
-        if gap > HOVER_MM:
-            self.append_log(f"[emboss] {f.label or f.id}: the deboss is {gap:.2f} mm clear of "
-                            "the part and cuts nothing. Raise Sink, or Re-snap it.")
-            self.params.set_sculpt_info(row, f"Cuts nothing: {gap:.2f} mm clear of the part")
+        if f is None or f.op != "deboss" or not f.enabled:
+            return False
+        gap = report.gaps.get(f.id)
+        if gap is None or gap <= HOVER_MM:
+            return False
+        self.append_log(f"[emboss] {f.label or f.id}: the deboss is {gap:.2f} mm clear of "
+                        "the part and cuts nothing. Raise Sink, or Re-snap it.")
+        self.params.set_sculpt_info(row, f"Cuts nothing: {gap:.2f} mm clear of the part")
+        return True
 
     def _on_stage_changed(self, stage: str) -> None:
         self._stage = stage
@@ -10509,11 +11027,28 @@ class MainWindow(QMainWindow):
 
     def _on_stock_changed(self) -> None:
         self._invalidate_program()
+        self._redraw_stock_ghost()
+
+    def _on_stock_sliding(self) -> None:
+        """A Stock-tab handle is moving (C13 of 2026-12-05): the ghost box
+        follows it. The stored program, the limits and the unsaved mark wait
+        for the settled value, which arrives on `stock_changed`."""
+        self._redraw_stock_ghost()
+
+    def _redraw_stock_ghost(self) -> None:
         self._update_stock_canvas()
-        # Re-draw the stock ghost around the currently shown stage, if any.
+        # Re-draw the stock ghost around the currently shown stage, if any:
+        # the ghost and the datum alone, the model as it is (C6: the stage
+        # shown again, 49 ms a step, and re-formed under Formed)
         cached = self._stage_cache.get(self._stage)
         if cached is not None and self.stack.currentIndex() == 1:
-            self._show_stage_mesh(cached, self._edge_cache.get(self._stage))
+            zero, _ = self._active_program_zero_3d()
+            try:
+                stock_mesh = self._pressed_blank_mesh()
+            except Exception:                                    # noqa: BLE001
+                stock_mesh = None
+            self.view3d.set_stock(self.params.castle_params().stock,
+                                  stock_mesh=stock_mesh, program_zero=zero)
 
     def _on_cam_changed(self) -> None:
         """Persist the CAM tab (material / machine / tool / strategy / feeds).
@@ -10533,8 +11068,11 @@ class MainWindow(QMainWindow):
             zero, stock_z = self._active_program_zero_3d()
             self.view3d.set_program_zero(zero, stock_z)
             # A flat part's geometry rides cam_changed → rebuild its preview (debounced;
-            # the worker reads the live temple/block params, snap included).
-            if self._active_is_flat():
+            # the worker reads the live temple/block params, snap included). Only
+            # when a field its builder reads has moved: a cutting setting used to
+            # rebuild the solid too, 2.5 s a step on an engraved temple (the
+            # report's C3, 2026-12-05).
+            if self._active_is_flat() and not self._cached_is_current():
                 self._rebuild_timer.start()
         # The CAM tab is remembered for the next drawing, but only what the
         # maker sets: an opened project's settings are a restore, and they
@@ -10678,11 +11216,108 @@ class MainWindow(QMainWindow):
         """
         worker._design_token = self._design_token
         worker._design_ws = self._active_ws
+        self.view3d.set_building(True)
+        # what it builds, to mark its mesh with (`spec_digest`); the one
+        # worker for every part carries a digest a part instead
+        if isinstance(getattr(worker, "spec", None), dict):
+            from guildmodel.gui.mesh_build import spec_digest
+            worker._spec_digest = spec_digest(
+                worker.spec, resolution=worker.resolution,
+                kernel=getattr(worker, "kernel", "raster"))
         thread.finished.connect(lambda t=thread: self._on_mesh_thread_finished(t))
 
     def _on_mesh_thread_finished(self, thread) -> None:
         thread.wait(5000)
         self._drain_pending_rebuild()
+        self._settle_kept_picture()
+        self.view3d.set_building(self._mesh_busy())
+
+    def _active_build_spec(self) -> dict | None:
+        """The open part's build description from the live panel: what its
+        worker would be given now (`_build_spec` is the same for a part read
+        from its workspace)."""
+        mode = self._flat_build_mode()
+        if mode == "temple":
+            return {"mode": "temple", "outline": self._outline_poly,
+                    "temple": self.params.temple_params(), "hinge": self._hinge_polys,
+                    "inlay": self._inlay_polys, "engraving": self._engraving_curves,
+                    "graphics": self._engraving_graphics,
+                    "sculpt_sources": self._sculpt_sources()}
+        if mode == "block":
+            return {"mode": "block", "lens": self._lens_od,
+                    "block": self.params.block_params()}
+        if not self._castle_ready():
+            return None
+        return {"mode": "castle", "partition": self._partition,
+                "castle": self.params.castle_params(), "hinge": self._hinge_polys,
+                "inlay": self._inlay_polys, "stage": self._stage,
+                "sculpt_sources": self._sculpt_sources()}
+
+    def _build_digest(self):
+        """What the open part's model would be built from now
+        (`mesh_build.spec_digest`), or None."""
+        from guildmodel.gui.mesh_build import spec_digest
+        try:
+            spec = self._active_build_spec()
+            if spec is None:
+                return None
+            return spec_digest(spec, resolution=self._prefs["preview_resolution_mm"],
+                               kernel=self._model_kernel())
+        except Exception:                                         # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _built_from(mesh):
+        return (getattr(mesh, "metadata", None) or {}).get("built_from")
+
+    def _cached_is_current(self) -> bool:
+        """The open part's cached model was built from the state the panel
+        shows now."""
+        mesh = self._stage_cache.get(self._active_mesh_key())
+        digest = self._build_digest()
+        return mesh is not None and digest is not None and self._built_from(mesh) == digest
+
+    def _already_built(self) -> bool:
+        """The state asked for is one already built: the cached model's, or
+        the last one landed for this part, which is put back as it landed.
+        A drag's release and a step up and back down both ask for this
+        (2026-12-05, the report's C4)."""
+        digest = self._build_digest()
+        if digest is None:
+            return False
+        key = self._active_mesh_key()
+        if self._built_from(self._stage_cache.get(key)) == digest:
+            return True
+        last = self._last_landed
+        if (last is None or last[0] != self._open_part_key()
+                or self._built_from(last[1]) != digest):
+            return False
+        _, mesh, edges = last
+        self._stage_cache[key] = mesh
+        self._edge_cache[key] = edges
+        self._mesh_built = True
+        if self.stack.currentIndex() == 1 and not self._on_worktable_tab():
+            self._show_active_3d()          # the view, its verdict, the formed front
+        self._refresh_readiness()
+        return True
+
+    def _push_view_for_build(self, of_open_part: bool = True) -> None:
+        """Bring the 3D view up for a build that is about to start. The view
+        pushes the open part's model as it does so, and finds none (the
+        change that asked for the build dropped it): said here, so the part
+        as it last was stays up meanwhile."""
+        self._build_starting = bool(of_open_part)
+        try:
+            self._switch_view(1)
+        finally:
+            self._build_starting = False
+
+    @staticmethod
+    def _mark_built(worker, mesh) -> None:
+        """Write on a landed mesh what it was built from."""
+        digest = getattr(worker, "_spec_digest", None)
+        if digest is not None and getattr(mesh, "metadata", None) is not None:
+            mesh.metadata["built_from"] = digest
 
     def _build_is_current(self, worker, stage: str, mesh, edges) -> bool:
         """Whether a landed build belongs to the design and component on screen.
@@ -10738,6 +11373,8 @@ class MainWindow(QMainWindow):
             # normal case for a handle that emits as it moves.
             self._rebuild_pending = True
             return
+        if self._already_built():
+            return
         mode = self._flat_build_mode()
         if mode is not None:
             self._start_flat_build(mode, show_progress)
@@ -10748,7 +11385,7 @@ class MainWindow(QMainWindow):
         self._act_build.setEnabled(False)
         if not self._live_preview:
             self.append_log(f"[3D] Building castle ({self._stage})…")
-        self._switch_view(1)
+        self._push_view_for_build()
 
         self._mesh_worker = MeshWorker(
             self._partition, self.params.castle_params(),
@@ -10785,7 +11422,7 @@ class MainWindow(QMainWindow):
         self.status_lbl.setText("Building 3D model…")
         self._act_build.setEnabled(False)
         self.append_log(f"[3D] Building {mode}…")
-        self._switch_view(1)
+        self._push_view_for_build()
         res = self._prefs["preview_resolution_mm"]
 
         if mode == "temple":
@@ -10819,20 +11456,21 @@ class MainWindow(QMainWindow):
 
     def _on_flat_mesh_finished(self, mesh, core_guide) -> None:
         self._close_progress("mesh")
+        self._mark_built(self._mesh_worker, mesh)
         if not self._build_is_current(self._mesh_worker, "flat", mesh, None):
             return
+        self._last_landed = (self._open_part_key(), mesh, None)
         self._stage_cache["flat"] = mesh
         self._edge_cache["flat"] = None      # flat parts are raster-built: no edges
         self._active_core_guide = core_guide
         zero, _ = self._active_program_zero_3d()
         self.view3d.show_mesh(mesh, stock=self._flat_stock(),
                               core_guide=core_guide, program_zero=zero)
-        # the surface this part's meshes sit on, for the viewer's picks; the
-        # front's host stayed in the viewer and a drop on a temple read it
-        # (the 2.1 bug hunt)
-        host = getattr(mesh, "metadata", {}).get("sculpt_host")
-        self._sculpt_host_last = host if host is not None else mesh
-        self.view3d.set_sculpt_host(host)
+        # the surface this part's meshes sit on rides with the mesh
+        # (`_note_shown`, `Viewer3D.show_mesh`): the front's stayed in the
+        # viewer and a drop on a temple read it (the 2.1 bug hunt), and after
+        # that fix a tab switch still left it there (2026-12-05)
+        self._note_shown(mesh)
         n_v, n_t = len(mesh.vertices), len(mesh.faces)
         self._set_mesh_verdict(mesh)          # same honest gate as the castle path
         state = ("3D model ready" if self._mesh_verdict.ok
@@ -10852,12 +11490,23 @@ class MainWindow(QMainWindow):
             stock_mesh = self._pressed_blank_mesh()
         except Exception:                                    # noqa: BLE001
             stock_mesh = None
-        self.view3d.show_mesh(mesh, stock=self.params.castle_params().stock,
-                              program_zero=zero, edges=edges, stock_mesh=stock_mesh)
+        # With Formed or Draft on, the flat scene is prepared and not drawn:
+        # the formed front or the assembly is drawn over it at once (C9)
+        over = self._forming_applies() or self._draft_applies()
+        stock = self.params.castle_params().stock
+        self.view3d.show_mesh(mesh, stock=stock, program_zero=zero, edges=edges,
+                              stock_mesh=stock_mesh, render=not over)
+        # the surface the sculpts sit on, for the viewer's picks (the overlay
+        # drag and a drop read it, not the baked model), rides with the mesh
+        self._note_shown(mesh)
         if self._forming_applies():
             self._show_formed()             # a rebuilt base re-forms (M18)
         elif self._draft_applies():
             self._show_draft()              # and re-assembles (2.3)
+        if over and not self.view3d.formed_active:
+            # the formed front or the draft could not be drawn: the flat is
+            self.view3d.show_mesh(mesh, stock=stock, program_zero=zero, edges=edges,
+                                  stock_mesh=stock_mesh)
         n_v = len(mesh.vertices)
         n_t = len(mesh.faces)
         extra = f" · {len(edges):,} edges" if edges else ""
@@ -10888,7 +11537,13 @@ class MainWindow(QMainWindow):
         # A front with separated rims is one body per rim.
         bodies = (1 if self._active_is_flat() or self._partition is None
                   else len(self._partition.parts))
-        self._mesh_verdict = verify_mesh(mesh, expected_bodies=bodies)
+        carried = (getattr(mesh, "metadata", None) or {}).get("verdict")
+        if carried is not None and carried[0] == bodies:
+            # judged where it was built (`mesh_build.judge_mesh`): the check
+            # is 1.5 s at 400 thousand triangles and this is the window
+            self._mesh_verdict = carried[1]
+        else:
+            self._mesh_verdict = verify_mesh(mesh, expected_bodies=bodies)
         self._verdict_mesh = mesh
         if not self._mesh_verdict.ok:
             self.append_log("[verify] " + self._mesh_verdict.summary)
@@ -10898,17 +11553,15 @@ class MainWindow(QMainWindow):
 
     def _on_mesh_finished(self, mesh, stage: str, edges=None) -> None:
         self._close_progress("mesh")
+        self._mark_built(self._mesh_worker, mesh)
         if not self._build_is_current(self._mesh_worker, stage, mesh, edges):
             return
+        if stage == self._stage:
+            self._last_landed = (self._open_part_key(), mesh, edges)
         self._stage_cache[stage] = mesh
         self._edge_cache[stage] = edges
         if stage == self._stage:
             self._show_stage_mesh(mesh, edges)
-            # the surface the sculpts sit on, for the viewer's picks (the
-            # overlay drag and a drop read it, not the baked model)
-            host = getattr(mesh, "metadata", {}).get("sculpt_host")
-            self._sculpt_host_last = host if host is not None else mesh
-            self.view3d.set_sculpt_host(host)
             self._report_sculpts(mesh)
         if not self._live_preview:
             self.append_log(
@@ -11611,8 +12264,10 @@ class MainWindow(QMainWindow):
             self.append_log(f"[draft] Could not assemble the frame: {exc}")
             return None
 
-    def _show_draft(self) -> None:
-        """Form the active front, place the temples and show the assembly."""
+    def _show_draft(self, quick: bool = False) -> None:
+        """Form the active front, place the temples and show the assembly.
+        `quick` is a handle on the move: a married front's trim is drawn
+        coarser until the handle is let go."""
         mesh, stand_in = self._formed_source_mesh()
         if mesh is None:
             return
@@ -11625,7 +12280,16 @@ class MainWindow(QMainWindow):
         try:
             import trimesh
             fm = self._forming_mesh(mesh)
-            formed = fm.formed(fmap, display=True)
+            marriage = asm.marriage if asm is not None else None
+            if marriage is not None and marriage.takes_anything:
+                # the endpieces trimmed to the temples: the same flat mesh
+                # the viewer would form, refined where the trim moves it
+                from guildmodel.core.draft.marriage import QUICK_REFINE_MM
+                prep = fm.prepared(fmap)
+                fine = {"refine_mm": QUICK_REFINE_MM} if quick else {}
+                formed = marriage.married_mesh(prep.V[prep.origin], prep.F2, form=fmap, **fine)
+            else:
+                formed = fm.formed(fmap, display=True)
             parts = [formed] + (asm.temple_meshes() if asm is not None else [])
             scene = trimesh.util.concatenate(parts) if len(parts) > 1 else formed
         except Exception as exc:                                  # noqa: BLE001
@@ -11649,6 +12313,8 @@ class MainWindow(QMainWindow):
         parts = ["DRAFT", f"panto {forming.pantoscopic_tilt_deg:.1f}°"]
         if asm is not None:
             parts.append(f"splay {asm.draft.splay_deg:.1f}°")
+            if asm.marriage is not None and asm.marriage.takes_anything:
+                parts.append("married")
             s = asm.right or asm.left
             if s is not None:
                 parts.append(f"{s.hinge.spec.label}, {s.hinge.spec.barrels} barrels")
@@ -11668,7 +12334,7 @@ class MainWindow(QMainWindow):
 
     def _on_draft_sliding(self) -> None:
         if self._draft_applies():
-            self._show_draft()
+            self._show_draft(quick=True)
 
     def _on_draft_tip_bend(self) -> None:
         """The panel's tip bend: both temples take it (the dock's Temple tab

@@ -189,6 +189,23 @@ def _surface_problems(holes: int, overlaps: int) -> list[str]:
     return out
 
 
+def edge_use_counts(edges_sorted) -> np.ndarray:
+    """How many times each distinct edge is used, in the edges' own order
+    (by first vertex, then second): what `np.unique(edges, axis=0,
+    return_counts=True)[1]` gives.
+
+    Each edge ``(a, b)``, ``a <= b``, is packed into one integer,
+    ``a * n + b``, and counted with a one-dimensional unique. The row-wise
+    unique sorts through a structured view of the rows and was three
+    quarters of the whole check: 1.0 s of it at 400 thousand triangles
+    against 0.065 s, and the check runs after every build."""
+    e = np.asarray(edges_sorted, dtype=np.int64).reshape(-1, 2)
+    if len(e) == 0:
+        return np.zeros(0, dtype=np.int64)
+    n = int(e.max()) + 1
+    return np.unique(e[:, 0] * n + e[:, 1], return_counts=True)[1]
+
+
 def verify_mesh(mesh, expected_bodies: int = 1) -> MeshVerdict:
     """Check a `trimesh.Trimesh` is a closed solid, and say so in plain terms.
 
@@ -240,10 +257,8 @@ def verify_mesh(mesh, expected_bodies: int = 1) -> MeshVerdict:
         # `welded_surfaces`. A face with no area cannot open a hole, and must
         # not be able to invent an overlap.
         full, live = pair
-        holes = int((np.unique(full.edges_sorted, axis=0,
-                               return_counts=True)[1] == 1).sum())
-        overlaps = int((np.unique(live.edges_sorted, axis=0,
-                                  return_counts=True)[1] > 2).sum())
+        holes = int((edge_use_counts(full.edges_sorted) == 1).sum())
+        overlaps = int((edge_use_counts(live.edges_sorted) > 2).sum())
         watertight = not holes and not overlaps
         if not watertight:
             problems.extend(_surface_problems(holes, overlaps))

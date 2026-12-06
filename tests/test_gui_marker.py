@@ -158,4 +158,30 @@ def test_the_marker_is_not_over_applied():
     # `test_look`, the window on Fusion with the theme's palette. One more on
     # 2026-12-01: the typeface as a preference, in `test_ui_font`; and one for
     # the newer-version entry, line and preference, in `test_update_notice`.
-    assert marked == 96, f"{marked} tests marked `gui`, expected 96"
+    # Two more on 2026-12-04: the open project following a tool whose Id was
+    # changed in Preferences, in `test_tool_ids`; and the draft view showing
+    # the married front, its readout and the project keeping it, in
+    # `test_marriage`. Two more on 2026-12-05, in `test_prefs_kernel_change`:
+    # a kernel chosen in Preferences dropping the built front and building it
+    # again, on the tab on screen and on one that is not. Ten more the same
+    # day. Six in `test_viewer_keeps_its_picture`: another part's pick
+    # surface not drawn under this one (the ghost), the part staying up while
+    # its own build is coming, a change of part clearing it, a build that
+    # ends with nothing taking it down, *Move on the part* still on after its
+    # drop and rebuild, and put away by a change of part. Four in
+    # `test_build_digest`: a cutting setting on a temple building nothing, a
+    # step up and back down, a drag's release, and a flat part changed out of
+    # sight built when it is shown. Seven more, the same day, in
+    # `test_sculpt_import`: the offer to simplify made at the placed size with
+    # the file kept whole, No placing the whole mesh, the tolerance following
+    # Size with no second read, the read off the window's thread under the
+    # progress dialog, a file that does not read, a mesh with no flat face
+    # said in the log, and a dropped mesh read after the drop has returned.
+    # One more on 2026-12-06, in `test_temples_link`: a new drawing's temples
+    # linked only when the guides left their blanks alike. And one in
+    # `test_worktable_m20`: the bed program posted off the window's thread.
+    # And one in `test_viewer_keeps_its_picture`: a Stock handle held moves
+    # the ghost alone, and the viewer's build cue follows the build's thread.
+    # And one in `test_sculpts_placement`: a drag keeps the sculpt on the face
+    # Snap to names (the maker's report of 2026-12-06).
+    assert marked == 121, f"{marked} tests marked `gui`, expected 121"

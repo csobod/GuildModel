@@ -4,10 +4,10 @@ import math
 from typing import Optional
 
 from PySide6.QtWidgets import QWidget, QSizePolicy
-from PySide6.QtCore import Qt, QPointF, QRectF, Signal
+from PySide6.QtCore import Qt, QLineF, QPointF, QRectF, Signal
 from PySide6.QtGui import (
     QPainter, QPen, QColor, QWheelEvent, QMouseEvent,
-    QPaintEvent, QResizeEvent, QFont, QPainterPath,
+    QPaintEvent, QPixmap, QPolygonF, QResizeEvent, QFont, QPainterPath, QTransform,
 )
 
 from guildmodel.core.layers import LAYER_STYLES
@@ -28,6 +28,12 @@ class DxfCanvas(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        # Every change but a measure hover's bumps this (`update`); the hover
+        # repaints the scene from `_static`, drawn at this generation (C11).
+        self._gen = 0
+        self._static: Optional[QPixmap] = None
+        self._static_key = None
+        self._overlay_only = False
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(400, 300)
         self.setMouseTracking(True)
@@ -51,6 +57,7 @@ class DxfCanvas(QWidget):
         # toolpath overlay (BUILDPLAN M7.11): per-op cutting paths drawn over the
         # design, color-coded, with per-op visibility + a highlighted op.
         self._toolpaths: list[dict] = []          # [{name, paths:[[(x,y)..]..], color}]
+        self._tp_shapes: dict[int, tuple] = {}    # id(op) -> (op, paths, polylines, rapids)
         self._tp_visible: dict[str, bool] = {}
         self._tp_highlight: Optional[str] = None
 
@@ -73,6 +80,19 @@ class DxfCanvas(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.WheelFocus)
 
     # ------------------------------------------------------------------ public API
+
+    def update(self, *args) -> None:                          # noqa: D401 (Qt's name)
+        """Repaint, the scene drawn afresh: anything that changes it comes
+        through here. A measure hover repaints through `_overlay_update`."""
+        self._gen += 1
+        super().update(*args)
+
+    def _overlay_update(self) -> None:
+        """Repaint the measure overlay alone over the scene as last drawn
+        (C11 of the 2026-12-05 hunt: every hover repainted every toolpath
+        point, 39 to 44 ms a move on a default front program)."""
+        self._overlay_only = True
+        super().update()
 
     def set_dark_mode(self, dark: bool) -> None:
         """Swap the painter palette (mirrors GuildDraw's scene.set_dark_mode)."""
@@ -114,6 +134,7 @@ class DxfCanvas(QWidget):
         `ops`: ``[{"name": str, "paths": [[(x, y), ...], ...], "color": "#hex"}]`` in
         design (canvas) mm. All ops start visible; the highlight clears."""
         self._toolpaths = list(ops)
+        self._tp_shapes = {}
         self._tp_visible = {op["name"]: True for op in self._toolpaths}
         self._tp_highlight = None
         self.update()
@@ -139,6 +160,7 @@ class DxfCanvas(QWidget):
 
     def clear_toolpaths(self) -> None:
         self._toolpaths = []
+        self._tp_shapes = {}
         self._tp_visible = {}
         self._tp_highlight = None
         self.update()
@@ -243,6 +265,7 @@ class DxfCanvas(QWidget):
             w / 2.0 - cx * self._scale,
             h / 2.0 + cy * self._scale,   # flip Y
         )
+        self._fitted_size = self.size()
         self.zoom_changed.emit(self._scale)
         self.update()
 
@@ -262,24 +285,46 @@ class DxfCanvas(QWidget):
     # ------------------------------------------------------------------ painting
 
     def paintEvent(self, event: QPaintEvent) -> None:
+        overlay_only, self._overlay_only = self._overlay_only, False
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        painter.fillRect(self.rect(), QColor(self._palette.canvas_bg))
-
         if not self._layers:
+            painter.fillRect(self.rect(), QColor(self._palette.canvas_bg))
             self._draw_placeholder(painter)
             return
 
+        if not self._measure_mode:
+            self._static = self._static_key = None
+            self._draw_scene(painter)
+        else:
+            # Measuring: the scene is kept as a picture, so a hover draws the
+            # picture and the measure over it
+            dpr = self.devicePixelRatioF()
+            key = (self.width(), self.height(), dpr, self._scale,
+                   self._offset.x(), self._offset.y(), self._gen)
+            if not (overlay_only and self._static is not None and self._static_key == key):
+                pix = QPixmap(max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr)))
+                pix.setDevicePixelRatio(dpr)
+                p2 = QPainter(pix)
+                p2.setRenderHint(QPainter.RenderHint.Antialiasing)
+                self._draw_scene(p2)
+                p2.end()
+                self._static, self._static_key = pix, key
+            painter.drawPixmap(0, 0, self._static)
+        self._draw_measure(painter)
+        self._draw_scale_bar(painter)
+        self._draw_caption(painter)
+
+    def _draw_scene(self, painter: QPainter) -> None:
+        """Everything but the measure, the scale bar and the caption."""
+        painter.fillRect(self.rect(), QColor(self._palette.canvas_bg))
         self._draw_grid(painter)
         self._draw_stock(painter)
         self._draw_layers(painter)
         self._draw_toolpaths(painter)
         self._draw_zone_highlight(painter)
         self._draw_program_zero(painter)
-        self._draw_measure(painter)
-        self._draw_scale_bar(painter)
-        self._draw_caption(painter)
 
     def set_caption(self, text: str) -> None:
         """A quiet line in the scale-bar corner (M20): the frame front's 2D
@@ -463,10 +508,21 @@ class DxfCanvas(QWidget):
         successive paths are faint dashed connectors (BUILDPLAN M7.11)."""
         if not self._toolpaths:
             return
+        # Drawn in the world's frame through the painter's transform, each
+        # path simplified to a quarter of a pixel at this zoom and kept until
+        # the zoom moves half an octave (C11 of the 2026-12-05 hunt: every
+        # point was taken to the screen in Python and stroked at every
+        # paint; antialiased stroking of the points the eye cannot tell
+        # apart was most of a 100 ms paint at 60,000 points). The pens are
+        # cosmetic, so their widths and dashes stay in pixels.
+        painter.save()
+        painter.setTransform(QTransform(self._scale, 0.0, 0.0, -self._scale,
+                                        self._offset.x(), self._offset.y()))
         for op in self._toolpaths:
             name = op.get("name", "")
             if not self._tp_visible.get(name, True):
                 continue
+            polylines, rapids = self._toolpath_shapes(op)
             color = QColor(op.get("color") or self._palette.annotation)
             hi = (name == self._tp_highlight)
             pen = QPen(color, 2.6 if hi else 1.3)
@@ -474,18 +530,49 @@ class DxfCanvas(QWidget):
             rapid = QPen(QColor(color.red(), color.green(), color.blue(), 80),
                          0.8, Qt.PenStyle.DashLine)
             rapid.setCosmetic(True)
-            prev_end: Optional[QPointF] = None
-            for path in op.get("paths", []):
+            if rapids:
+                painter.setPen(rapid)
+                painter.drawLines(rapids)
+            painter.setPen(pen)
+            for poly in polylines:
+                painter.drawPolyline(poly)
+        painter.restore()
+
+    #: How far a drawn toolpath may stray from its points, in pixels.
+    _TP_TOLERANCE_PX = 0.25
+
+    def _toolpath_shapes(self, op: dict) -> tuple[list, list]:
+        """(polylines, rapids) of one op in world mm: each path as a
+        polyline simplified to `_TP_TOLERANCE_PX` at the zoom's half-octave
+        (made again when the zoom leaves it), and a line from each path's
+        end to the next path's start (made once)."""
+        import numpy as np
+        import shapely
+
+        paths = op.get("paths", [])
+        got = self._tp_shapes.get(id(op))
+        if got is None or got[0] is not op or got[1] is not paths:
+            arrays, rapids, prev_end = [], [], None
+            for path in paths:
                 if len(path) < 1:
                     continue
-                pts = [self._world_to_screen(x, y) for x, y in path]
+                a = np.asarray(path, dtype=np.float64)[:, :2]
                 if prev_end is not None:
-                    painter.setPen(rapid)
-                    painter.drawLine(prev_end, pts[0])
-                painter.setPen(pen)
-                for i in range(len(pts) - 1):
-                    painter.drawLine(pts[i], pts[i + 1])
-                prev_end = pts[-1]
+                    rapids.append(QLineF(prev_end, QPointF(a[0, 0], a[0, 1])))
+                if len(a) > 1:
+                    arrays.append(a)
+                prev_end = QPointF(a[-1, 0], a[-1, 1])
+            got = [op, paths, [shapely.LineString(a) for a in arrays], rapids, None, []]
+            self._tp_shapes[id(op)] = got
+        # the zoom's half-octave, and the tolerance its finest zoom allows
+        band = math.floor(2.0 * math.log2(max(self._scale, 1e-9)))
+        if got[4] != band:
+            tol = self._TP_TOLERANCE_PX / 2.0 ** ((band + 1) / 2.0)
+            lines = shapely.simplify(np.asarray(got[2], dtype=object), tol) if got[2] else []
+            got[5] = [QPolygonF([QPointF(x, y) for x, y in shapely.get_coordinates(ln)])
+                      for ln in lines]
+            got[4] = band
+        return got[5], got[3]
 
     def _draw_scale_bar(self, painter: QPainter) -> None:
         """10 mm scale bar in the bottom-right corner."""
@@ -636,7 +723,7 @@ class DxfCanvas(QWidget):
             self._measure_hover_snapped = snapped
             if 0 < len(self._measure_pts) < 3:   # live read-out while extending
                 self.measure_changed.emit(self._measure_readout(hover))
-            self.update()
+            self._overlay_update()               # the scene as it was, the measure over it
             event.accept()
 
     def keyPressEvent(self, event) -> None:
@@ -655,5 +742,7 @@ class DxfCanvas(QWidget):
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        if self._layers:
+        # a resize to the size already fitted (Qt sends one with every grab
+        # of a widget not on screen) keeps the view the maker has
+        if self._layers and event.size() != getattr(self, "_fitted_size", None):
             self.fit_to_view()

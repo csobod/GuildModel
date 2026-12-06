@@ -26,6 +26,8 @@ and still not be a surface a slicer will accept — and none of them moves it.
 """
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from typing import Callable, Optional
 
 import numpy as np
@@ -106,6 +108,14 @@ ZONE_WELD_MM = 1e-3
 #: the part in XY, mm. Only has to be enough that none of the slab's walls comes
 #: near the part's — see `build_base`.
 SLAB_MARGIN_MM = 5.0
+
+#: How many bases `build_base` keeps. Three: the part on screen, the value a
+#: slider drag has just left, and one other (a second front in the project,
+#: or the blueprint's build of the same front). 0 keeps none.
+BASES_KEPT = 3
+
+_bases: "OrderedDict[tuple, Manifold]" = OrderedDict()
+_bases_lock = threading.Lock()
 
 
 def _report(progress: ProgressFn, label: str, frac: float) -> None:
@@ -329,7 +339,88 @@ def build_base(partition: CastlePartition, castle: CastleParams,
     What remains after that is genuine numerical degeneracy rather than a
     construction error — two zero-volume tetrahedra on the aviator — which
     `drop_degenerate` discards.
+
+    **The last few bases are kept** (`BASES_KEPT`), by what they are built
+    from (`_base_key`). The base is 87 to 90 % of a plain front's build and
+    reads no feature, pocket, inlay or sculpt parameter, so a change to any
+    of those, and every relief's second and third build, takes the kept one.
+    A part built on a kept base is the part built on a new one to the bit,
+    triangles in the same order: the kernel lists a result's triangles by
+    the age of what they came from, and everything cut into the base is made
+    after it either way. The Manifold handed out is shared, which is safe
+    because a Manifold is never changed in place; every operation on it
+    makes a new one. `tests/test_base_cache.py` holds both.
     """
+    key = _base_key(partition, castle, heights, top) if BASES_KEPT > 0 else None
+    if key is not None:
+        with _bases_lock:
+            kept = _bases.get(key)
+            if kept is not None:
+                _bases.move_to_end(key)
+                return kept
+    solid = _make_base(partition, castle, heights, top)
+    if key is not None:
+        # Carried out here, on the thread that built it: a tree of operations
+        # not yet evaluated is worked out on first use, and two builds may
+        # reach a kept base at once.
+        solid.num_tri()
+        with _bases_lock:
+            _bases[key] = solid
+            _bases.move_to_end(key)
+            while len(_bases) > max(BASES_KEPT, 0):
+                _bases.popitem(last=False)
+    return solid
+
+
+def _hex(value) -> str:
+    """A number exactly, as the key holds it: 0.0 and -0.0 apart."""
+    return float(value).hex()
+
+
+def _base_key(partition: CastlePartition, castle: CastleParams,
+              heights: dict[str, float], top: float) -> tuple | None:
+    """Everything `_make_base` reads, by value, or None when it cannot be said
+    (and then nothing is kept).
+
+    From the partition: the body, each zone's name and polygon in order, each
+    seam's canonical name, neighbors and cut in order (`orient_high_side` and
+    `cap_leads` read the zones through `partition.zone`, which is the zones
+    again). From the castle: the footing schedule, whole. Every height, the
+    top, and the constants of this module the construction reads as it runs.
+    Nothing else: not the zones' kinds, the holes, the source curves or any
+    other castle parameter.
+
+    By value rather than by identity, because the lens groove builds against
+    a lip partition made new at every build (`build_castle_model`). The
+    polygons go in as WKB, every coordinate's exact double, so two keys are
+    equal only for the same numbers in the same order.
+    `tests/test_base_cache.py` watches what the construction reads and holds
+    it inside this, and changes each of these in turn.
+    """
+    try:
+        return (
+            partition.body.wkb,
+            tuple((z.name, z.polygon.wkb) for z in partition.zones),
+            tuple((e.canonical, tuple(e.zone_names), e.cut.wkb) for e in partition.edges),
+            castle.footing.model_dump_json(),
+            tuple(sorted((str(k), _hex(v)) for k, v in heights.items())),
+            _hex(top),
+            (_hex(CUT_MARGIN_MM), int(FOOTING_SECTION_POINTS), _hex(FOOTING_LEAD_MM),
+             _hex(FOOTING_CROSS_MM), _hex(ZONE_WELD_MM), _hex(SLAB_MARGIN_MM)),
+        )
+    except Exception:                                             # noqa: BLE001
+        return None
+
+
+def forget_bases() -> None:
+    """Drop the kept bases (a test timing a cold build; a test's clean slate)."""
+    with _bases_lock:
+        _bases.clear()
+
+
+def _make_base(partition: CastlePartition, castle: CastleParams,
+               heights: dict[str, float], top: float) -> Manifold:
+    """The construction `build_base` describes, carried out every time."""
     from shapely.geometry import box as shapely_box
 
     carve, raise_ = footing_tools(partition, castle, heights, top)
@@ -429,12 +520,21 @@ def build_castle_model(partition: CastlePartition, castle: CastleParams,
                        heights: dict[str, float] | None = None,
                        progress: ProgressFn = None,
                        inlays: list | None = None,
-                       sculpts: list | None = None) -> Manifold:
+                       sculpts: list | None = None,
+                       sculpt_sources: dict | None = None) -> Manifold:
     """The whole castle: terraces, footing blends, every finishing feature,
     hinge pockets, inlay seats (`inlays`, index-aligned with `castle.inlays`),
     and the sculpts baked in last (`sculpts`, `PlacedSculpt`s from
     `sculpt.placed_sculpts`; M22), so a deboss can cut a pocket wall and an
     emboss stands on the finished surface.
+
+    `sculpt_sources` (a sculpt's sha256 to its bytes or its loaded source)
+    is the other way to bake them: the castle's own sculpts, placed here at
+    the bake, after everything else is made. Prefer it. Sculpts placed before
+    the call give the same solid, but the kernel lists a result's triangles
+    by the age of what they came from, and such a sculpt is older than a base
+    built in the call and younger than a kept one (`build_base`), so the same
+    part came out in two orders.
 
     Order mirrors the B-Rep path exactly — terraces, footings, surface features
     one at a time, then everything that can share a pass — because parity is the
@@ -513,6 +613,9 @@ def build_castle_model(partition: CastlePartition, castle: CastleParams,
     tools.extend(inlay_pockets(inlays, castle, hinges, partition, h, top))
     solid = subtract_all(solid, tools)
 
+    if sculpts is None and sculpt_sources and getattr(castle, "sculpts", None):
+        from .sculpt import placed_sculpts
+        sculpts = placed_sculpts(castle.resolved_sculpts(), sculpt_sources)
     if sculpts:
         from .sculpt import bake
         _report(progress, "Embossing", 0.92)

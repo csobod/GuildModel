@@ -274,12 +274,15 @@ def temple_axes(outline, hinge_polys, kind) -> tuple[float, float, float]:
     end of the OUTLINE its pocket is nearer (`pocket_floor.hinge_on_plus_x`),
     and the drop goes toward -y on the right temple and +y on the left (the
     left tab is the right's mirror about the core line); a temple drawn with
-    its hinge at +x is the same part turned, so its down flips too."""
-    from guildmodel.core.geometry.pocket_floor import hinge_on_plus_x
+    its hinge at +x is the same part turned, so its down flips too. With no
+    usable pocket the hinge end is the smallest x, as GuildDraw's tab is
+    drawn and the bend's values were set (GuildDraw's 2.3 sweep: taken at
+    +x, a pocketless temple bent from its tip)."""
+    from guildmodel.core.geometry.pocket_floor import _usable, hinge_on_plus_x
     from guildmodel.core.project.schema import ComponentKind
 
     minx, _, maxx, _ = outline.bounds
-    plus = hinge_on_plus_x(outline, hinge_polys)
+    plus = bool(_usable(hinge_polys or [])) and hinge_on_plus_x(outline, hinge_polys)
     along = -1.0 if plus else 1.0
     right = ComponentKind(kind) != ComponentKind.TEMPLE_LEFT
     down = (-1.0 if right else 1.0) * along

@@ -31,7 +31,7 @@ def _svg_bytes(state):
     return ET.tostring(root, xml_declaration=True, encoding="utf-8")
 
 
-def _make_gdraw(path, *, both_temples=True):
+def _make_gdraw(path, *, both_temples=True, guides_r=None, guides_l=None):
     front = {"curves": [
         _line("OUTLINE", [(-60, -20), (60, -20), (60, 20), (-60, 20)], closed=True),
         _line("LENS", [(20, -12), (45, -12), (45, 12), (20, 12)], closed=True),
@@ -43,8 +43,11 @@ def _make_gdraw(path, *, both_temples=True):
         _line("OUTLINE", [(-70, -6), (70, -6), (70, 6), (-70, 6)], closed=True),
         _line("ENGRAVING", [(-40, 0), (40, 0)]),
     ]}
-    states = {"front": front, "temple_r": temple,
-              "temple_l": temple if both_temples else {"curves": []},
+    def stocked(guides):
+        return dict(temple, guides={"stock": {"width_mm": guides[0], "height_mm": guides[1]}}) \
+            if guides else temple
+    states = {"front": front, "temple_r": stocked(guides_r),
+              "temple_l": stocked(guides_l) if both_temples else {"curves": []},
               "hinge": {"curves": []}}
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("manifest.json", json.dumps({"active_tab": "front"}))
@@ -70,6 +73,29 @@ def _window(monkeypatch, tmp_path):
     win.view3d.show_mesh = lambda *a, **k: None
     win.view3d.show_flat = lambda *a, **k: None
     return win
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("guides_l, linked", [((160.0, 28.0), True), ((150.0, 26.0), False)])
+def test_a_new_drawings_temples_are_linked_only_when_their_blanks_agree(
+        tmp_path, monkeypatch, guides_l, linked):
+    """The 2.3.2 sweep (Styles 9): a new drawing opened linked, and only then
+    were the blanks sized from the drawing's guides. Temples drawn on
+    different blanks were linked all the same, and the first edit on one
+    gave the other its blank. The link is read after the guides are."""
+    win = _window(monkeypatch, tmp_path)
+    win._load_model(_make_gdraw(tmp_path / "two.gdraw", guides_r=(160.0, 28.0),
+                                guides_l=guides_l))
+    ws = {w.kind: w for w in win._workspaces}
+    right, left = ws[ComponentKind.TEMPLE_RIGHT], ws[ComponentKind.TEMPLE_LEFT]
+    assert (left.temple_params.blank_length_mm, left.temple_params.blank_width_mm) == guides_l
+    assert win._temples_linked is linked
+    assert ("open unlinked" in win.log.toPlainText()) is (not linked)
+    # an edit on the right temple leaves the left one's blank as drawn
+    win._activate_workspace(win._workspaces.index(right))
+    win.params.temple_engrave_depth.setValue(0.8)
+    win._sync_active_workspace()
+    assert (left.temple_params.blank_length_mm == 160.0) is linked
 
 
 @pytest.mark.gui

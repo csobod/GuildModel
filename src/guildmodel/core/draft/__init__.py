@@ -12,14 +12,16 @@ and painted by `gui.draft_render` (QPainter) or written by `dxf_out`.
 from .assembly import (Check, DraftAssembly, FrontInput, SideResult,
                        TempleInput, TemplePlacement, build_assembly)
 from .hinges import HingeFill, PocketFit, fill_hinge, fit_pocket, hinge_detail
+from .marriage import Marriage, SideMarriage, marry
 from .measure import Dimension, DraftMeasures, measure
 from .sheet import Sheet, compose_sheets
 from .tipbend import DEFAULT_DROP_MM, TipBend, resolve_tip_bend
 
 __all__ = [
     "Check", "DEFAULT_DROP_MM", "Dimension", "DraftAssembly", "DraftMeasures",
-    "FrontInput", "HingeFill", "PocketFit", "Sheet", "SideResult",
+    "FrontInput", "HingeFill", "Marriage", "PocketFit", "Sheet", "SideMarriage",
+    "SideResult",
     "TempleInput", "TemplePlacement", "TipBend", "build_assembly",
-    "compose_sheets", "fill_hinge", "fit_pocket", "hinge_detail", "measure",
-    "resolve_tip_bend",
+    "compose_sheets", "fill_hinge", "fit_pocket", "hinge_detail", "marry",
+    "measure", "resolve_tip_bend",
 ]

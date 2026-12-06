@@ -249,7 +249,15 @@ def test_the_demo_frame_posts_deterministically_through_the_shipped_path(
         write_castle_program(ops, post)
         return post.to_string()
 
-    first, second = posted("mesh"), posted("mesh")
+    from guildmodel.core import zmap
+    from guildmodel.core.model import build
+    first = posted("mesh")
+    # Built again from nothing: since the 2026-12-05 hunt (C5, C14) a second
+    # post takes the kept relief and the kept base, which proves only that
+    # the CAM is deterministic. Forgotten, the kernel is asked again too.
+    zmap.forget_reliefs()
+    build.forget_bases()
+    second = posted("mesh")
     assert first == second, "the posted program is not deterministic"
     assert "M30" in first and "nan" not in first.lower()
 

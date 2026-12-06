@@ -143,6 +143,10 @@ class Viewer3D(QWidget):
         # Set before the toolbar is built: `_build_model_section` seeds the
         # display-mode combo from it.
         self._display_mode = "shaded_visible"      # see _DISPLAY_MODES
+        # What the maker chose, kept apart from what is drawn: a part with no
+        # edges is drawn Shaded whatever the choice, and the choice comes back
+        # with the next model that has them (`_sync_display_combo`).
+        self._display_choice = self._display_mode
         self._model_edges = None
 
         self._layout = QVBoxLayout(self)
@@ -225,18 +229,24 @@ class Viewer3D(QWidget):
 
         # model-mode scene cache
         self._model_pv = None                     # pv.PolyData (computed normals)
+        self._model_src = None                    # the trimesh it was prepared from
+        self._model_verts = None
         # The sculpt overlay (M22 §7.4, redone 2026-11-01): the placed sculpt
         # drawn translucent over the model, dragged over the frame's surface
         # with the cursor's ray; re-added after every model render, since a
         # render clears the plotter.
         self._sculpt_pv = None
         self._sculpt_actor = None
+        self._sculpt_pose = None                  # 4 x 4 the picture is drawn under, or None
+        self._sculpt_prepared = None              # (source trimesh, its polydata): made once
         self._sculpt_anchor = None                # the mount point, world
         self._sculpt_preview = None               # (point, normal, offset) -> 4 x 4
         self._sculpt_commit = None                # (point, normal, offset) -> None
+        self._sculpt_face = None                  # the face a drag keeps to, or None: the one seen
         self._sculpt_drag = None                  # {"offset", "last"} while the button is down
         self._model_actor = None                  # the surface the sculpt rides
         self._sculpt_host_pv = None               # the frame without its sculpts (M22 §7.8)
+        self._sculpt_host_src = None              # the trimesh it was prepared from
         self._sculpt_host_actor = None            # drawn invisible, picked instead of the model
         self._locators: dict = {}                 # id(polydata) -> vtkStaticCellLocator
         self._model_stock = None
@@ -247,6 +257,7 @@ class Viewer3D(QWidget):
         self._model_label_text = "No mesh"
         self._section_on = False                  # 3D section cutting plane (M7.13)
 
+        self._stock_actors: list = []   # the stock ghost's actors (`set_stock`)
         # The formed front (BUILDPLAN M18): a second model-mode scene drawn
         # *instead of* the flat one while the Forming view is on. The flat
         # cache above is never touched by it, so toggling forming off is a
@@ -267,6 +278,7 @@ class Viewer3D(QWidget):
         self._floor = None                        # current remaining-stock heightfield
         self._removal_grid = None                 # pv.PolyData: the closed block (M21 §6.4)
         self._removal_n = 0                        # points on the top sheet (= [:n])
+        self._colored_under = None                 # the undercut the colors show (C8)
         self._solid_actor = None                   # the Flying Edges solid at a pause (M21)
         self._removal_zmax = 1.0                   # stock height — fixes the elevation ramp
         self._tool_actor = None                    # the moving cutter+holder (M7.12.2)
@@ -350,6 +362,13 @@ class Viewer3D(QWidget):
         lay.addWidget(self._display_combo)
 
         lay.addStretch()
+        # A build in hand (C13 of 2026-12-05): the picture kept through a
+        # rebuild is the part as it was, and only the status bar said so.
+        self._build_lbl = QLabel("Building…"); self._build_lbl.setObjectName("hintLabel")
+        self._build_lbl.setToolTip("The model is being built again; the picture is the "
+                                   "part as it was until the new one lands.")
+        self._build_lbl.setVisible(False)
+        lay.addWidget(self._build_lbl)
         self._mesh_label = QLabel("No mesh"); self._mesh_label.setObjectName("hintLabel")
         lay.addWidget(self._mesh_label)
         return w
@@ -631,9 +650,12 @@ class Viewer3D(QWidget):
             btn.setChecked(True)
 
     def show_mesh(self, mesh, stock=None, core_guide=None, program_zero=None,
-                  edges=None, stock_mesh=None) -> None:
+                  edges=None, stock_mesh=None, render: bool = True) -> None:
         """Cache a trimesh.Trimesh as the model scene and draw it if model mode is
         current. `stock`/`core_guide`/`program_zero` match the old Preview3D API.
+        `render` off prepares the flat scene and draws nothing: the caller
+        is about to draw the formed front or the draft over it (C9 of the
+        2026-12-05 hunt: the flat drawn, then drawn over, at every build).
 
         `edges`: the model's **real** topological edges, as a list of (k, 3)
         polylines from `core.solid.tessellate`. Present only on the solid path.
@@ -643,8 +665,20 @@ class Viewer3D(QWidget):
         """
         if not self._ensure_plotter():
             return
-        pv_mesh, verts = self._polydata(mesh)
+        if mesh is self._model_src and self._model_pv is not None:
+            # the very mesh already held (a tab switch back, the push before
+            # a flat part's rebuild): its picture is made, 0.3 s at 400
+            # thousand triangles
+            pv_mesh, verts = self._model_pv, self._model_verts
+        else:
+            pv_mesh, verts = self._polydata(mesh)
         faces = mesh.faces
+        self._model_src, self._model_verts = mesh, verts
+        # The surface a drag or a drop lands on belongs to this model: the
+        # part without its embossing when it has any, else nothing (the model
+        # itself is picked). Set here and nowhere else, so the last part's
+        # can never stay under this one (the ghost of 2026-12-05).
+        self._hold_sculpt_host((getattr(mesh, "metadata", None) or {}).get("sculpt_host"))
 
         self._model_edges = self._edges_polydata(edges)
         if not self._formed_on:
@@ -660,6 +694,8 @@ class Viewer3D(QWidget):
         self._model_label_text = f"{len(verts):,} verts · {len(faces):,} tris"
         if edges:
             self._model_label_text += f" · {len(edges):,} edges"
+        if not render:
+            return
         keep = self._keep_camera(self._xy_bounds(verts))
         if self._mode == "model":
             self._render_model(reset_camera=not keep)
@@ -701,10 +737,12 @@ class Viewer3D(QWidget):
         """The edge display modes need a model with edges; without them the
         combo is disabled and pinned to Shaded rather than drawing noise."""
         self._display_combo.setEnabled(has_edges)
-        if not has_edges and self._display_mode != "shaded":
-            self._display_mode = "shaded"
+        want = self._display_choice if has_edges else "shaded"
+        if self._display_mode != want:
+            self._display_mode = want
             self._display_combo.blockSignals(True)
-            self._display_combo.setCurrentIndex(0)
+            self._display_combo.setCurrentIndex(
+                [v for _, v in self._DISPLAY_MODES].index(want))
             self._display_combo.blockSignals(False)
 
     # ------------------------------------------------------- formed front (M18)
@@ -743,6 +781,11 @@ class Viewer3D(QWidget):
             self._render_model(reset_camera=not keep)
         else:
             self._mesh_label.setText(self._formed_badge)
+
+    def set_building(self, on: bool) -> None:
+        """Say beside the picture's label that a build is in hand. A label,
+        not a render: the picture stays as it is."""
+        self._build_lbl.setVisible(bool(on))
 
     def set_formed_ghost(self, on: bool) -> None:
         """Toggle the translucent flat part under the formed one, live."""
@@ -788,6 +831,7 @@ class Viewer3D(QWidget):
 
     def _on_display_mode(self, index: int) -> None:
         value = self._display_combo.itemData(index)
+        self._display_choice = value              # the maker's, or the window's for them
         if value == self._display_mode:
             return
         self._display_mode = value
@@ -801,6 +845,7 @@ class Viewer3D(QWidget):
         values = [v for _, v in self._DISPLAY_MODES]
         if value not in values:
             return
+        self._display_choice = value
         self._display_combo.setCurrentIndex(values.index(value))
 
     def _render_model(self, reset_camera: bool) -> None:
@@ -877,12 +922,32 @@ class Viewer3D(QWidget):
             return
 
         stock = self._model_stock
+        self._add_stock_actors()
+        self._draw_program_zero(self._model_zero, stock, render=False)
+        self._add_sculpt_host()
+        self._add_sculpt_overlay()
+        if reset_camera:
+            self._plotter.reset_camera(render=False)
+        else:
+            self._camera_restore(cam)
+        self._safe_render()
+        self._mesh_label.setText(self._model_label_text)
+
+    def _add_stock_actors(self) -> None:
+        """The stock ghost (the blank's boxes, or a pressed blank's slab) and
+        the core guide, as `_stock_actors`, so a stock change can replace
+        them alone (`set_stock`)."""
+        import pyvista as pv
+
+        self._stock_actors = []
+        add = lambda *a, **k: self._stock_actors.append(self._plotter.add_mesh(*a, **k))  # noqa: E731
+        stock = self._model_stock
         stock_mesh = getattr(self, "_model_stock_mesh", None)
         if stock_mesh is not None:
-            self._plotter.add_mesh(stock_mesh, color=self._palette.stock_ghost, opacity=0.18,
-                                   lighting=False, pickable=False)
-            self._plotter.add_mesh(stock_mesh.extract_feature_edges(feature_angle=30.0),
-                                   color=self._palette.stock_ghost, line_width=1, pickable=False)
+            add(stock_mesh, color=self._palette.stock_ghost, opacity=0.18,
+                lighting=False, pickable=False)
+            add(stock_mesh.extract_feature_edges(feature_angle=30.0),
+                color=self._palette.stock_ghost, line_width=1, pickable=False)
         elif stock is not None:
             half_l = stock.blank_length_mm / 2.0
             half_w = stock.blank_width_mm / 2.0
@@ -898,54 +963,90 @@ class Viewer3D(QWidget):
                     dx - half_pl, dx + half_pl, dy - half_pw, dy + half_pw,
                     stock.blank_thickness_mm, stock.total_pad_height_mm)))
             for b in boxes:
-                self._plotter.add_mesh(b.extract_all_edges(),
-                                       color=self._palette.stock_ghost, line_width=1)
+                add(b.extract_all_edges(), color=self._palette.stock_ghost, line_width=1)
 
         if self._model_core_guide is not None and stock is not None:
             x0, y0, x1, y1 = self._model_core_guide
             zc = stock.blank_thickness_mm / 2.0
             half_h = min(0.8, stock.blank_thickness_mm / 3.0)
-            self._plotter.add_mesh(
-                pv.Box(bounds=(x0, x1, y0, y1, zc - half_h, zc + half_h)),
+            add(pv.Box(bounds=(x0, x1, y0, y1, zc - half_h, zc + half_h)),
                 color="#7a7a7a", opacity=0.45, show_edges=True, edge_color="#555555")
 
-        self._draw_program_zero(self._model_zero, stock)
-        self._add_sculpt_host()
-        self._add_sculpt_overlay()
-        if reset_camera:
-            self._plotter.reset_camera(render=False)
-        else:
-            self._camera_restore(cam)
+    def set_stock(self, stock, stock_mesh=None, program_zero=...) -> None:
+        """The stock changed: its ghost and the datum on it are redrawn, the
+        model left where it is, one render (C6 of the 2026-12-05 hunt: the
+        whole scene redrawn to move a box, 49 ms a step on a front). Under a
+        formed front, where no stock is drawn, it is kept for the flat."""
+        self._model_stock = stock
+        self._model_stock_mesh = (self._polydata(stock_mesh)[0] if stock_mesh is not None
+                                  else None)
+        if program_zero is not ...:                           # None: no datum to draw
+            self._model_zero = tuple(program_zero) if program_zero is not None else None
+        if (self._plotter is None or self._mode != "model" or self._formed_on
+                or self._model_pv is None):
+            return
+        for a in self._stock_actors:
+            try:
+                self._plotter.remove_actor(a, reset_camera=False, render=False)
+            except Exception:                                    # noqa: BLE001
+                pass
+        self._add_stock_actors()
+        self._draw_program_zero(self._model_zero, stock, render=False)
         self._safe_render()
-        self._mesh_label.setText(self._model_label_text)
 
     # ------------------------------------------- sculpt overlay (M22, redone 2026-11-01)
 
-    def show_sculpt_overlay(self, mesh, anchor, preview, commit) -> None:
+    def show_sculpt_overlay(self, mesh, anchor, preview, commit, pose=None,
+                            face=None) -> None:
         """The placed sculpt drawn translucent over the model, and a drag that
         slides it over the frame (BUILDPLAN §7.8).
 
-        `mesh` is the placed sculpt as a trimesh and `anchor` its mount
-        point in the world (where its leading face meets the surface). A
-        left press on the overlay starts a drag, and VTK's camera does not
+        `mesh` is the sculpt as a trimesh and `anchor` its mount point in
+        the world (where its leading face meets the surface). With `pose`,
+        a 4 x 4, `mesh` is the source as it was read and the picture is
+        drawn under that matrix: the picture is prepared once a source and
+        only the matrix changes when the sculpt moves, turns or is sized
+        (0.45 s a change on a large relief before, 2026-12-05). Without it
+        `mesh` is the sculpt already placed.
+
+        A left press on the overlay starts a drag, and VTK's camera does not
         see it; at every move the cursor's ray is cast on the model, and
         `preview(point, normal, offset)` — the host surface under the
         cursor, its outward normal there, and the anchor's offset from the
-        grabbed point at the press — returns the 4 x 4 the overlay is drawn
-        under meanwhile, the caller's own placement arithmetic. Where the
-        button goes up on the model, `commit(point, normal, offset)` is
-        called once; the caller re-places the sculpt, rebuilds, and calls
-        this again with the new placement, so the overlay rides along. A
-        press beside the overlay turns the camera as before.
+        grabbed point at the press — returns the 4 x 4 that carries the
+        sculpt from where it sits to where the cursor has it, the caller's
+        own placement arithmetic. Where the button goes up on the model,
+        `commit(point, normal, offset)` is called once; the caller re-places
+        the sculpt, rebuilds, and calls this again with the new placement,
+        so the overlay rides along. A press beside the overlay turns the
+        camera as before.
+
+        `face`, ``posterior`` or ``anterior``, keeps the drag to that face:
+        the cursor's ray is followed through the part to where it crosses a
+        surface turned that way (`_pick_on_face`), so the sculpt stays on
+        its face seen from either side, and the walls it passes over are not
+        landed on. Otherwise (the rim) the surface seen under the cursor is
+        handed on.
         """
         if not self._ensure_plotter():
             return
-        self.clear_sculpt_overlay()
-        self._sculpt_pv, _ = self._polydata(mesh)
+        prepared = self._sculpt_prepared
+        if prepared is None or prepared[0] is not mesh:
+            prepared = self._sculpt_prepared = (mesh, self._polydata(mesh)[0])
+        fresh = self._sculpt_pv is not prepared[1] or self._sculpt_actor is None
+        if fresh:
+            self.clear_sculpt_overlay()
+        self._sculpt_pv = prepared[1]
+        self._sculpt_pose = (None if pose is None
+                             else np.array(pose, dtype=float).reshape(4, 4))
         self._sculpt_anchor = np.asarray(anchor, dtype=float).reshape(3)
         self._sculpt_preview = preview
         self._sculpt_commit = commit
-        self._add_sculpt_overlay()
+        self._sculpt_face = face if face in ("posterior", "anterior") else None
+        if fresh:
+            self._add_sculpt_overlay()
+        else:
+            self._pose_sculpt_overlay()
         self._safe_render()
 
     def set_sculpt_host(self, mesh) -> None:
@@ -953,20 +1054,35 @@ class Viewer3D(QWidget):
         the overlay drag and a drop pick on, so a short move never lands on
         the sculpt's own copy in the baked model. Drawn all but transparent:
         VTK's pickers skip an actor at opacity 0, and the eye cannot tell
-        1 % on a surface the model already covers."""
+        1 % on a surface the model already covers.
+
+        `show_mesh` sets it from the model's own `metadata["sculpt_host"]`,
+        which is the way it should arrive; this is for a caller with a
+        surface and no model to show."""
+        if mesh is not None and not self._ensure_plotter():
+            return
+        self._hold_sculpt_host(mesh)
         if mesh is None:
-            self._sculpt_host_pv = None
-            self._sculpt_host_actor = None
             if self._plotter is not None:
                 try:
                     self._plotter.remove_actor("sculptHost", render=False)
                 except Exception:                           # noqa: BLE001
                     pass
             return
-        if not self._ensure_plotter():
-            return
-        self._sculpt_host_pv, _ = self._polydata(mesh)
         self._add_sculpt_host()
+
+    def _hold_sculpt_host(self, mesh) -> None:
+        """Keep `mesh` (or nothing) as the pick surface; the scene's next
+        render draws it. The same trimesh as last time keeps its picture: a
+        rebuild on a kept frame hands the same surface on."""
+        if mesh is None:
+            self._sculpt_host_pv = None
+            self._sculpt_host_src = None
+            self._sculpt_host_actor = None
+            return
+        if mesh is not self._sculpt_host_src or self._sculpt_host_pv is None:
+            self._sculpt_host_pv, _ = self._polydata(mesh)
+            self._sculpt_host_src = mesh
 
     def _add_sculpt_host(self) -> None:
         if self._plotter is None or self._sculpt_host_pv is None:
@@ -996,15 +1112,32 @@ class Viewer3D(QWidget):
                 opacity=0.45, smooth_shading=True, pickable=True)
         except Exception:                                   # noqa: BLE001
             self._sculpt_actor = None
+        self._pose_sculpt_overlay()
+
+    def _pose_sculpt_overlay(self, move=None) -> None:
+        """Draw the overlay under its pose, after `move` (the drag's 4 x 4
+        from where the sculpt sits) when there is one."""
+        if self._sculpt_actor is None:
+            return
+        M = np.eye(4) if self._sculpt_pose is None else self._sculpt_pose
+        if move is not None:
+            M = np.asarray(move, dtype=float).reshape(4, 4) @ M
+        try:
+            self._sculpt_actor.user_matrix = M
+        except Exception:                                   # noqa: BLE001
+            pass
 
     def clear_sculpt_overlay(self) -> None:
         """Take the overlay down (the sculpt is baked, or the maker is done
-        moving it); a drag in flight is dropped."""
+        moving it); a drag in flight is dropped. The prepared picture is
+        kept for the next time this source is shown."""
         self._sculpt_pv = None
         self._sculpt_actor = None
+        self._sculpt_pose = None
         self._sculpt_anchor = None
         self._sculpt_preview = None
         self._sculpt_commit = None
+        self._sculpt_face = None
         self._end_sculpt_drag()
         if self._plotter is not None:
             try:
@@ -1089,6 +1222,100 @@ class Viewer3D(QWidget):
         except Exception:                                   # noqa: BLE001
             return None
 
+    def _cursor_ray(self, x: float, y: float):
+        """The cursor's ray in the world, as its two ends: VTK display point
+        (x, y) on the near plane and on the far plane. None before a camera."""
+        try:
+            ren = self._plotter.renderer
+            ends = []
+            for depth in (0.0, 1.0):
+                ren.SetDisplayPoint(float(x), float(y), depth)
+                ren.DisplayToWorld()
+                w = np.asarray(ren.GetWorldPoint(), dtype=float)
+                if abs(w[3]) < 1e-12:
+                    return None
+                ends.append(w[:3] / w[3])
+            return ends[0], ends[1]
+        except Exception:                                   # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _face_crossing(data, locator, p1, p2, face: str):
+        """Where the segment p1 → p2 first crosses a surface of `data` turned
+        to `face`: outward normal up (more than half) for ``posterior``, down
+        for ``anterior``. Every crossing counts, seen or behind the part:
+        from above, the ray into a front comes out through its anterior.
+        (point, outward unit normal), or None when it crosses none.
+
+        The normals are the polydata's cell normals (`_polydata` computes
+        them, outward on a closed model); a triangle without them is read
+        from its corners."""
+        import vtk
+        p1 = np.asarray(p1, dtype=float)
+        p2 = np.asarray(p2, dtype=float)
+        pts, ids = vtk.vtkPoints(), vtk.vtkIdList()
+        locator.IntersectWithLine(p1, p2, 0.0, pts, ids, None)
+        try:
+            normals = np.asarray(data.cell_data["Normals"], dtype=float)
+        except Exception:                                   # noqa: BLE001
+            normals = None
+        want = 1.0 if face == "posterior" else -1.0
+        along = p2 - p1
+        best = None
+        for i in range(ids.GetNumberOfIds()):
+            cid = ids.GetId(i)
+            if normals is not None and cid < len(normals):
+                n = normals[cid]
+            else:
+                c = np.asarray([data.GetPoint(data.GetCell(cid).GetPointId(k))
+                                for k in range(3)], dtype=float)
+                n = np.cross(c[1] - c[0], c[2] - c[0])
+            length = float(np.linalg.norm(n))
+            if length < 1e-12 or want * n[2] / length <= 0.5:
+                continue
+            p = np.asarray(pts.GetPoint(i), dtype=float)
+            t = float((p - p1) @ along)
+            if best is None or t < best[0]:
+                best = (t, p, n / length)
+        return None if best is None else (best[1], best[2])
+
+    def _pick_on_face(self, x: float, y: float, actor, face: str) -> tuple | None:
+        """The surface point of `actor` on `face` under VTK display point
+        (x, y), seen or behind the part (`_face_crossing`): (point, outward
+        unit normal, actor), or None. What a drag reads when the sculpt
+        keeps to its face (the maker's report of 2026-12-06: a sculpt set to
+        the anterior went back to the posterior in the view from above, and
+        hopped onto the lens walls seen from below at a slant)."""
+        if self._plotter is None or actor is None:
+            return None
+        ray = self._cursor_ray(x, y)
+        loc = self._locator(actor)
+        if ray is None or loc is None:
+            return None
+        try:
+            data = actor.mapper.dataset if hasattr(actor, "mapper") else actor.GetMapper().GetInput()
+            m = actor.GetMatrix()
+            M = np.array([[m.GetElement(i, j) for j in range(4)] for i in range(4)])
+        except Exception:                                   # noqa: BLE001
+            return None
+        p1, p2 = ray
+        moved = not np.allclose(M, np.eye(4))
+        if moved:                                   # the host is never moved; read it anyway
+            Mi = np.linalg.inv(M)
+            p1, p2 = ((Mi @ np.append(p, 1.0))[:3] for p in (p1, p2))
+        try:
+            hit = self._face_crossing(data, loc, p1, p2, face)
+        except Exception:                                   # noqa: BLE001
+            return None
+        if hit is None:
+            return None
+        p, n = hit
+        if moved:
+            p = (M @ np.append(p, 1.0))[:3]
+            n = np.linalg.inv(M[:3, :3]).T @ n
+            n = n / np.linalg.norm(n)
+        return p, n, actor
+
     def pick_surface(self, pos):
         """The model's surface under `pos` (a QPoint in this widget's
         coordinates): (point, outward normal), or None off the model or
@@ -1112,8 +1339,9 @@ class Viewer3D(QWidget):
     def eventFilter(self, obj, event) -> bool:              # noqa: N802 (Qt)
         """The sculpt drag, ahead of VTK's camera: a press on the overlay
         takes the mouse until the release; a move with the button down
-        slides the overlay to the surface under the cursor; the release on
-        the model commits. Anything else passes through."""
+        slides the overlay to the surface under the cursor, on the face it
+        keeps to when it has one (`show_sculpt_overlay`); the release on the
+        model commits. Anything else passes through."""
         if obj is not self._plotter or self._sculpt_pv is None or self._sculpt_actor is None:
             return super().eventFilter(obj, event)
         t = event.type()
@@ -1144,7 +1372,11 @@ class Viewer3D(QWidget):
                 except Exception:                           # noqa: BLE001
                     pass
                 return super().eventFilter(obj, event)
-            hit = self._pick(*self._display_xy(pos), [self._pick_host()])
+            if self._sculpt_face is not None:
+                hit = self._pick_on_face(*self._display_xy(pos), self._pick_host(),
+                                         self._sculpt_face)
+            else:
+                hit = self._pick(*self._display_xy(pos), [self._pick_host()])
             if hit is not None and self._sculpt_preview is not None:
                 point, normal, _ = hit
                 offset = self._sculpt_drag["offset"]
@@ -1153,10 +1385,7 @@ class Viewer3D(QWidget):
                 except Exception:                           # noqa: BLE001
                     M = None
                 if M is not None:
-                    try:
-                        self._sculpt_actor.user_matrix = np.asarray(M, dtype=float).reshape(4, 4)
-                    except Exception:                       # noqa: BLE001
-                        pass
+                    self._pose_sculpt_overlay(M)
                     self._sculpt_drag["last"] = (point, normal, offset)
                     self._safe_render()
             return True
@@ -1195,10 +1424,12 @@ class Viewer3D(QWidget):
             return max(8.0, min(stock.blank_length_mm, stock.blank_width_mm) * 0.18)
         return 12.0
 
-    def _draw_program_zero(self, point, stock=None) -> None:
+    def _draw_program_zero(self, point, stock=None, render: bool = True) -> None:
         """(Re)draw the program-zero axis triad at `point` (design-frame x,y,z) —
         +X red, +Y green, +Z blue, plus a sphere + 'G54 zero' label. Never resets
-        the camera, so it updates live on a sidebar change."""
+        the camera, so it updates live on a sidebar change. `render` off when
+        the caller renders the scene after (`_render_model`): the scene was
+        rendered twice for every show (C6)."""
         if self._plotter is None:
             return
         import pyvista as pv
@@ -1213,7 +1444,8 @@ class Viewer3D(QWidget):
         if point is None or self._formed_on:
             # A datum belongs to the flat part on the fixture; under a formed
             # front it would assert something false (M18).
-            self._safe_render()
+            if render:
+                self._safe_render()
             return
 
         x, y, z = point
@@ -1234,7 +1466,8 @@ class Viewer3D(QWidget):
                 reset_camera=False, render=False))
         except Exception:
             pass
-        self._safe_render()
+        if render:
+            self._safe_render()
 
     def set_program_zero(self, point, stock=None) -> None:
         """Live-update the datum triad (sidebar change) without reloading the mesh.
@@ -1441,6 +1674,9 @@ class Viewer3D(QWidget):
         # Color by elevation so cut depth reads at a glance (deep = dark, uncut =
         # bright); a fixed ramp means a region visibly darkens as it's carved away.
         poly["colors"] = self._block_colors(pb)
+        stock = getattr(pb, "stock", None)
+        self._colored_under = (np.asarray(stock.undercut()).ravel().copy()
+                               if stock is not None and hasattr(stock, "undercut") else None)
         lit = not self._flat_shaded()
         self._plotter.add_mesh(poly, scalars="colors", rgb=True,
                                smooth_shading=True, show_edges=False, lighting=lit,
@@ -1481,6 +1717,38 @@ class Viewer3D(QWidget):
             undercut_tint(colors, stock, self._removal_n)
         return colors
 
+    def _recolor_top(self, top) -> None:
+        """Write the top sheet's Z for this tick and recolor only the points
+        whose Z, or whose column's undercut, changed since the last: the
+        colors are those `_block_colors` gives the whole block. C8 of the
+        2026-12-05 hunt: the whole grid recolored at every tick, 15.2 ms of
+        a 19.7 ms tick on a front, where a tick cuts a few hundred columns."""
+        from guildmodel.core.stock.surface import elevation_colors, tinted
+        grid, n = self._removal_grid, self._removal_n
+        pts = grid.points
+        new = np.asarray(top).astype(pts.dtype, copy=False)
+        changed = np.asarray(pts[:n, 2]) != new
+        stock = getattr(self._plan, "stock", None)
+        under = (np.asarray(stock.undercut()).ravel()
+                 if stock is not None and hasattr(stock, "undercut") else None)
+        prev = self._colored_under
+        whole = (under is not None) != (prev is not None) or (
+            under is not None and prev.shape != under.shape)
+        if under is not None and not whole:
+            changed |= under != prev
+        pts[:n, 2] = new
+        idx = np.flatnonzero(changed)
+        if whole or idx.size > n // 2:
+            grid["colors"] = self._block_colors(self._plan)
+        elif idx.size:
+            sub = elevation_colors(new[idx], self._removal_zmax)
+            if under is not None:
+                hit = under[idx]
+                if hit.any():
+                    sub[hit] = tinted(sub[hit])
+            grid.point_data["colors"][idx] = sub
+        self._colored_under = None if under is None else under.copy()
+
     def _solid_wanted(self) -> bool:
         plan = self._plan
         return (plan is not None and not self._chk_solid.isHidden() and self._chk_solid.isChecked()
@@ -1491,23 +1759,21 @@ class Viewer3D(QWidget):
         """At a pause: the stock as a solid through Flying Edges over its
         occupancy (M21 §6.4), in place of the top sheet; the sheet comes back
         when play resumes. Skipped, with the sheet kept, when the volume would
-        be too large to contour at the grid's pitch."""
-        import pyvista as pv
-        from guildmodel.core.stock.surface import occupancy_grid
-        if self._removal_grid is None or self._plan is None:
+        be too large to contour at the grid's pitch.
+
+        At rest, the playhead at the end, the surface is the one the
+        simulation's worker made with the plan (`prepare_rest_solid`), its
+        normals with it: C8 of the 2026-12-05 hunt, 502 ms of a front's
+        landing that was spent here. A pause partway is contoured here."""
+        from guildmodel.core.stock.surface import solid_surface
+        plan = self._plan
+        if self._removal_grid is None or plan is None:
             return
-        got = occupancy_grid(self._plan.stock)
-        if got is None:
-            return
-        occ, origin3, spacing = got
-        nz, rows, cols = occ.shape
-        img = pv.ImageData(dimensions=(cols, rows, nz), spacing=spacing, origin=origin3)
-        img.point_data["occ"] = occ.transpose(2, 1, 0).ravel(order="F").astype(np.float32)
-        try:
-            surf = img.contour([0.5], scalars="occ", method="flying_edges")
-        except Exception:                                     # noqa: BLE001
-            return
-        if surf.n_points == 0:
+        surf = (getattr(plan, "rest_solid", None)
+                if self._play_pos >= plan.n_positions else None)
+        if surf is None:
+            surf = solid_surface(plan.stock)
+        if surf is None:
             return
         surf["colors"] = self._elev_colors(surf.points[:, 2], self._removal_zmax)
         self._plotter.remove_actor("stockBlock", render=False)
@@ -1587,8 +1853,7 @@ class Viewer3D(QWidget):
         if (self._plotter is None or self._plan is None or self._removal_grid is None
                 or self._floor is None):
             return
-        self._removal_grid.points[:self._removal_n, 2] = self._floor.ravel(order="C")
-        self._removal_grid["colors"] = self._block_colors(self._plan)
+        self._recolor_top(self._floor.ravel(order="C"))
         self._removal_grid.Modified()
         if solid and self._solid_wanted():
             self._show_solid()
@@ -1818,8 +2083,11 @@ class Viewer3D(QWidget):
         """Drop the model scene (called when the active component has no mesh). The
         sim scene is left cached; sim isn't shared across tabs anyway."""
         self.clear_sculpt_overlay()
+        self._sculpt_prepared = None
         self.set_sculpt_host(None)       # the last part's surface is not this one's
         self._model_pv = None
+        self._model_src = None
+        self._model_verts = None
         self._model_stock = None
         self._model_core_guide = None
         self._model_zero = None

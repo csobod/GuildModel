@@ -24,7 +24,7 @@ import numpy as np
 from .dexel import DexelStock
 
 __all__ = ["block_faces", "block_points", "elevation_colors", "occupancy_grid",
-           "undercut_tint"]
+           "solid_surface", "undercut_tint", "vertex_normals"]
 
 #: The elevation ramp the viewer has drawn since M7.12.1: deep cut dark, the
 #: uncut top amber.
@@ -53,24 +53,33 @@ def block_faces(footprint: np.ndarray) -> np.ndarray:
     """The block's faces for `block_points`, as VTK's flat face array: quads
     over the top where all four corners stand on the footprint, the same
     quads under the bottom, and a wall quad on every edge the top sheet does
-    not share with a neighbor — its boundary, which closes the block."""
+    not share with a neighbor — its boundary, which closes the block.
+
+    The boundary is read off the grid of quads: a quad's edge is on it when
+    the quad across that edge is absent. Counting every quad's four edges
+    instead (`np.unique`) was 98 ms of a front's landing (C8 of the
+    2026-12-05 efficiency hunt); this is 17 ms and the same faces."""
     fp = np.asarray(footprint, dtype=bool)
     rows, cols = fp.shape
     n = rows * cols
     idx = np.arange(n).reshape(rows, cols)
     c00, c01, c10, c11 = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
-    ok = (fp[:-1, :-1] & fp[:-1, 1:] & fp[1:, :-1] & fp[1:, 1:]).ravel()
+    quad = fp[:-1, :-1] & fp[:-1, 1:] & fp[1:, :-1] & fp[1:, 1:]
+    ok = quad.ravel()
     a, b, c, d = c00.ravel()[ok], c01.ravel()[ok], c11.ravel()[ok], c10.ravel()[ok]
     four = np.full(a.shape, 4)
     top = np.column_stack([four, a, b, c, d])
     bottom = np.column_stack([four, a + n, d + n, c + n, b + n])
-    # the sheet's boundary: edges one quad uses
-    edges = np.vstack([np.column_stack([a, b]), np.column_stack([b, c]),
-                       np.column_stack([c, d]), np.column_stack([d, a])])
-    key = np.sort(edges, axis=1)
-    flat = key[:, 0].astype(np.int64) * n + key[:, 1]
-    _, first, counts = np.unique(flat, return_index=True, return_counts=True)
-    rim = edges[first[counts == 1]]
+    # the sheet's boundary, each edge the way its one quad runs it
+    qp = np.pad(quad, 1)                     # a quad off the grid is absent
+    sides = []
+    for across, start, end in ((qp[:-2, 1:-1], c00, c01),     # a→b: the quad above
+                               (qp[1:-1, 2:], c01, c11),      # b→c: to the right
+                               (qp[2:, 1:-1], c11, c10),      # c→d: below
+                               (qp[1:-1, :-2], c10, c00)):    # d→a: to the left
+        on = quad & ~across
+        sides.append(np.column_stack([start[on], end[on]]))
+    rim = np.vstack(sides)
     # down the near edge, along the bottom, up the far edge: outward, since the
     # exterior lies to the right of a counter-clockwise sheet's rim
     walls = np.column_stack([np.full(len(rim), 4), rim[:, 0], rim[:, 0] + n,
@@ -85,13 +94,18 @@ def elevation_colors(z: np.ndarray, z_max: float) -> np.ndarray:
     return (rgb * 255.0).astype(np.uint8)
 
 
+def tinted(colors: np.ndarray) -> np.ndarray:
+    """`colors` (uint8 RGB rows) pulled toward the undercut tint."""
+    c = np.asarray(colors).astype(np.float64) / 255.0
+    return ((0.4 * c + 0.6 * _UNDERCUT[None, :]) * 255.0).astype(np.uint8)
+
+
 def undercut_tint(colors: np.ndarray, stock: DexelStock, n_top: int) -> np.ndarray:
     """`colors` with the top points of columns holding more than one
     interval pulled toward the undercut tint, in place."""
     under = stock.undercut().ravel()
     if under.any():
-        c = colors[:n_top][under].astype(np.float64) / 255.0
-        colors[:n_top][under] = ((0.4 * c + 0.6 * _UNDERCUT[None, :]) * 255.0).astype(np.uint8)
+        colors[:n_top][under] = tinted(colors[:n_top][under])
     return colors
 
 
@@ -104,7 +118,62 @@ def occupancy_grid(stock: DexelStock, pitch: float | None = None,
     live = stock.count > 0
     if not live.any():
         return None
-    occ, origin3 = stock.to_volume(pitch)
-    if occ.size > max_cells:
+    # asked before the volume is made: the bed's is too large, and making it
+    # to refuse it cost 338 ms at each Simulate Bed (2026-12-06)
+    if stock.volume_cells(pitch) > max_cells:
         return None
+    occ, origin3 = stock.to_volume(pitch)
     return occ, origin3, (stock.resolution, stock.resolution, pitch)
+
+
+def vertex_normals(points: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+    """Unit point normals of a triangle mesh, ``(n, 3)`` float32: the sum of
+    the unit normals of the triangles at each point, as VTK's
+    `vtkPolyDataNormals` makes them with no splitting (the same to 1e-7).
+
+    In numpy rather than VTK because VTK holds Python's lock while it works:
+    on a worker its 225 ms of normals stopped the window as surely as on the
+    window's own thread, where numpy's left it 18 ms at most."""
+    p = np.asarray(points, dtype=np.float64)
+    tri = np.asarray(triangles)
+    fn = np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]])
+    length = np.linalg.norm(fn, axis=1)
+    length[length == 0.0] = 1.0
+    fn /= length[:, None]
+    n = len(p)
+    acc = np.empty((n, 3))
+    corners = tri.ravel()
+    for k in range(3):
+        acc[:, k] = np.bincount(corners, weights=np.repeat(fn[:, k], 3), minlength=n)
+    length = np.linalg.norm(acc, axis=1)
+    length[length == 0.0] = 1.0
+    return (acc / length[:, None]).astype(np.float32)
+
+
+def solid_surface(stock: DexelStock):
+    """The stock as a closed surface (M21 §6.4): Flying Edges over its
+    occupancy, with the point normals smooth shading reads, so a viewer
+    handed it computes nothing more (pyvista's smooth shading passes given
+    normals through). A pyvista ``PolyData``, or None when there is nothing
+    to contour or the volume is too large (`occupancy_grid`). It makes data,
+    not a picture, so it may run off the window's thread; the contour holds
+    Python's lock there (66 to 135 ms on a front), the rest mostly not."""
+    import pyvista as pv
+    got = occupancy_grid(stock)
+    if got is None:
+        return None
+    occ, origin3, spacing = got
+    nz, rows, cols = occ.shape
+    img = pv.ImageData(dimensions=(cols, rows, nz), spacing=spacing, origin=origin3)
+    img.point_data["occ"] = occ.transpose(2, 1, 0).ravel(order="F").astype(np.float32)
+    try:
+        surf = img.contour([0.5], scalars="occ", method="flying_edges")
+    except Exception:                                         # noqa: BLE001
+        return None
+    if surf.n_points == 0:
+        return None
+    if not surf.is_all_triangles:                             # pragma: no cover
+        return surf.compute_normals(cell_normals=False, split_vertices=False)
+    surf.point_data["Normals"] = vertex_normals(surf.points, surf.faces.reshape(-1, 4)[:, 1:])
+    surf.point_data.active_normals_name = "Normals"
+    return surf

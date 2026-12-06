@@ -177,6 +177,27 @@ def temple_heights(placement) -> tuple[float | None, float | None]:
     return height_at(3.0), height_at(L - 3.0)
 
 
+def front_width_points(asm: DraftAssembly) -> np.ndarray:
+    """The points (N, 3) the total front width is read across, and the
+    sheet's dimension is drawn between: the anterior face's rings; for a
+    married front the solid itself, or without one the married outline
+    through the front's depth. A married end is filed along the temple's
+    outer face, which leans against the formed endpiece and, with splay,
+    out toward the back: the end is then widest within the thickness, and
+    the anterior ring alone read 0.6 mm short at 6 degrees (2.3.2 sweep)."""
+    rings = [r for r in asm.outline_rings if r is not None and len(r)]
+    marriage = getattr(asm, "marriage", None)
+    if marriage is not None and marriage.takes_anything:
+        if asm.front_mesh is not None:
+            return np.asarray(asm.front_mesh.vertices, dtype=np.float64)
+        through = marriage.width_points()
+        if len(through):
+            return through
+    if not rings:
+        return np.zeros((0, 3))
+    return np.concatenate([np.asarray(r, dtype=np.float64) for r in rings])
+
+
 def measure(asm: DraftAssembly) -> DraftMeasures:
     out = DraftMeasures()
     f, fm = asm.front, asm.forming
@@ -214,7 +235,7 @@ def measure(asm: DraftAssembly) -> DraftMeasures:
         add("bcd", "Boxed-center distance",
             float(0.5 * (r[0] + r[2]) - 0.5 * (l[0] + l[2])), status=LOCKED)
     if asm.outline_rings:
-        xs = np.concatenate([r[:, 0] for r in asm.outline_rings])
+        xs = front_width_points(asm)[:, 0]
         ys = np.concatenate([r[:, 1] for r in asm.outline_rings])
         add("front_width", "Total front width", float(xs.max() - xs.min()), status=LOCKED)
         out.values["front_height"] = float(ys.max() - ys.min())

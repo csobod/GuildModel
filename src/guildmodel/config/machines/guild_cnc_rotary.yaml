@@ -9,7 +9,7 @@ name: guild_cnc_rotary
 display_name: "Guild CNC (fourth axis)"
 
 work_area_x_mm: 300.0
-work_area_y_mm: 200.0
+work_area_y_mm: 300.0             # the Ultra's, as guild_cnc.yaml
 work_area_z_mm: 80.0
 
 max_feed_mmpm: 3000.0

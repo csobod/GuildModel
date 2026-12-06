@@ -99,6 +99,22 @@ def tool(name: str) -> dict:
     return effective().get(name, {})
 
 
+def renamed() -> dict:
+    """Old id -> present id, for every tool whose id was changed in
+    Preferences ▸ Tools (its entry's ``formerly``). An old id that names a
+    tool again (a new tool was given it) is that tool's and is left out."""
+    tools = effective()
+    out: dict = {}
+    for name, vals in tools.items():
+        was = vals.get("formerly") or ()
+        if isinstance(was, str):
+            was = (was,)                    # a hand-edited word: one Id, not its letters
+        for old in was:
+            if isinstance(old, str) and old and old not in tools:
+                out.setdefault(old, name)
+    return out
+
+
 def shipped_tool(name: str) -> dict:
     return shipped().get(name, {})
 

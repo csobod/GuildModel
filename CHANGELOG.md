@@ -3,7 +3,432 @@
 Release notes by version, newest first. The README keeps one status paragraph
 and the current release's note; everything else lives here.
 
-## v2.3.2 — the blueprint, laid out; the lettering's colors; the frame before forming; the same on Windows, macOS and Linux; the wheel
+## v2.3.2 — marriage; a tool's Id; embossing without the wait; the blueprint, laid out; the lettering's colors; the frame before forming; the same on Windows, macOS and Linux; the wheel
+
+### Marriage (2026-12-04)
+
+**The draft view and the blueprint can show the frame married.** Marriage is
+the hand step after forming and assembly: with the temple hung, the endpiece
+is filed until its outer end, its top and its bottom run into the temple's
+without a step. The cut follows the temple, so it runs along the temple's
+length through the endpiece; after forming that is not the direction the
+front was cut in, and it cannot be made from the posterior on the flat blank.
+GuildModel therefore cuts nothing for it. *Marriage ▸ Trim the endpieces to
+the temples*, on the Draft panel, shows the frame as it will be finished: in
+the assembled 3D model, in the blueprint's three views and in the dimensions
+that read them (the total front width, for one).
+
+**The rule.** Each temple's outer face and its top and bottom edges at the
+butt are carried forward as planes through the endpiece, and each plane is
+decided at the joint. Where the butt sits, the endpiece stands proud of the
+plane by some amount; a step of up to **Trim up to** (3 mm as shipped, a
+file's worth) is married, and the endpiece is brought flush there. A greater
+step is taken as the design's, a brow line carried past a lower temple, and
+that edge is left as drawn. Where the temple is the proud one there is
+nothing of the front to take. The readout beside the control says which, per
+side and per plane: `R: outer 1.7, top left, 3.4 proud, bottom 0.6 mm`.
+
+**Faired, not notched.** The drawn outline says how far the front's material
+runs past the plane at each place. Material no prouder than the joint's step
+closes flat; prouder material moves by less, and material prouder by the
+limit again does not move. The edge is therefore flush along the endpiece and
+runs back into the drawn outline where the outline leaves the temple's line;
+the rim's outer edge under the endpiece keeps its place. An endpiece's end is
+filed flat; where its top or its bottom is left as the design's, over the
+temple's height only, so a horn keeps its corner (2026-12-06, below).
+
+**On the blueprint,** the notes carry one line, *Marriage, by hand after
+assembly*, with the same figures, and a title block that still reads
+*Assembly drawing, after forming* reads *…after forming and marriage*; wording
+you typed is yours. Sheet 2's dotted frame before forming is unchanged: that
+is the frame before anything is married. The setting is saved with the
+project and is off until you turn it on; an existing project draws as it did.
+
+**Smaller.** While a handle on the Draft panel is dragged, a married front's
+trim is drawn coarser and is drawn fine when the handle is let go.
+
+### A tool's Id (2026-12-04)
+
+**A tool you add can be named where it counts.** Every tool list on the Cut
+tab shows a tool's **Id**, and a project stores it. Preferences ▸ Tools let
+you edit a tool's *Name* only, which changes the label in that list and
+nowhere else, so a tool added there was `new_tool` in every list for good.
+The Id is now a field. A tool added in a sitting takes its Id from its Name
+as you type it (*Long 2 mm flat* becomes `long_2_mm_flat`), until you type an
+Id yourself; a custom tool already in your library can be given another Id
+at any time. Ids are lower case, digits and underscores, as the shipped ones
+are; anything else typed becomes an underscore. An Id already in use is
+refused, and a shipped tool keeps its own.
+
+**Nothing loses its tool.** When an Id changes, the open project follows at
+once: the Cut tab's tool, the tool per operation, the per-tool feeds, a
+temple's and a block's tools, an inlay seat's own tool and the groove cutter,
+on every part, and the stored part defaults. The tool remembers the Ids it
+went by (`formerly`, in `~/.guildmodel/tools.yaml`), so a project saved under
+the old Id reads as the tool's present one when it is opened, and the log
+says so.
+
+### Embossing: a mesh is seated and moved without the wait (2026-12-04)
+
+**Moving an embossed mesh no longer freezes the window.** To seat a mesh,
+GuildModel finds its mounting face, the flat back. That search compared every
+flat patch of the mesh against every direction found so far, one at a time; a
+scanned ornament has ten to thirty thousand patches, and on three real
+ornaments the search took 33 seconds, 104 seconds and four minutes. It ran on
+the window's own thread the first time a mesh was touched in a session (*Move
+on the part*, a change of face, *Re-snap*), so the window stood still until it
+was done: "it seems to crash, but if we let it sit it starts working". The
+search now works on the whole mesh at once, takes under a second on the same
+three, and finds the same face. **A mesh is also read once for a session.**
+Every rebuild of the model read and repaired each mesh again from its file,
+two seconds for a large one, on each change of face, Flush, sink or position;
+the window and the builds now share one reading. Both faults were in 2.3.0
+and 2.3.1, on Windows, macOS and Linux alike.
+
+### The window stays live: embossing, rebuilds and the viewer (2026-12-05)
+
+A measured pass over how a change reaches the screen. The fixtures the tests
+use are small, and both freezes of this season passed them; these figures
+are from real work: the largest ornament on hand (381 thousand triangles, a
+19 MB file) on a front, and a project whose engraved temples are 398
+thousand triangles each. One laptop, on mains power; yours will differ, the
+ratios less.
+
+| | Before | Now |
+|---|---|---|
+| One change to the largest ornament (Spin, Sink, a drag let go): the window not answering / the whole rebuild | 2.29 s / 3.30 s | 0.13 s / 0.42 s on the simplified mesh; 0.33 s / 1.36 s on the whole one |
+| The same ornament, imported | 2.4 s, the window and the file manager both held | read on a worker under the progress dialog; the window's longest hitch 0.33 s |
+| The mesh check at 384 thousand triangles | 1.27 s on the window's thread | 0.35 s on the build's |
+| A cutting setting stepped on an engraved temple | 2.5 s, the window dead for 1.6 s of it | 25 ms; nothing is rebuilt |
+| An engraved temple's tab, opened the first time | a freeze of 1.35 to 1.47 s | 0.16 s |
+| A model value stepped on the front, to the new picture | 840 ms, the viewer empty for 414 ms of it | 860 ms, the part on screen throughout |
+| A slider dragged on the front, twelve moves: the window's own work | 532 ms | 139 ms |
+
+The last two rows are no quicker to the new picture: the build itself and
+the wait before it are what they were. What changed there is that the part
+no longer leaves the screen.
+
+**A change to an embossed mesh no longer rebuilds the frame under it.** A
+move, a spin or a sink changes the mesh and nothing of the frame, and the
+frame was built again each time. The frame without its meshes is now kept
+between builds and taken again while the part, its model settings, its
+hinges and its inlays are the same.
+
+**The checks run with the build.** After every build, and the first time a
+part was shown, the window's own thread checked the mesh, looked for
+undercuts and read a deboss's contact with the part. The build's thread does
+all three now and hands the answers over with the model. The check itself
+counts each edge through one packed key: the same counts, fifteen times
+faster.
+
+**A dense mesh is simplified at the size it is placed at.** The offer to
+simplify was made above 250,000 triangles, to 0.02 mm in the file's own
+units. An ornament placed at a twentieth of its size was therefore
+simplified to a micron on the part, and kept nearly every triangle that made
+its builds slow. The offer is now **0.01 mm at the placed size**, which is
+under anything a cutter leaves, and it is made for any mesh of more than
+50,000 triangles that the simplification at least halves; it states both
+counts. On the three ornaments on hand it leaves 15, 23 and 34 percent of
+the triangles. The tolerance is recorded in the file's units, so it follows
+**Size**: it moves in steps of half an octave of Scale and lies between
+0.007 and 0.01 mm on the part, so a nudge of Size keeps the working mesh and
+a real change of size makes the next one. **The file is kept whole in the
+project;** each working mesh is made from the one reading of it, never from
+the file again. A mesh already simplified in an older project keeps its
+tolerance until its row is changed, and takes the new rule then.
+
+**Importing a mesh no longer holds the window.** Reading the file, mending
+it, finding its back and making the simplified copy ran on the window's
+thread, inside the drop, so the file manager it was dragged from stood still
+too. They run on a worker under the progress dialog the builds use, with
+Cancel between the stages, and a dropped file is read after the drop has
+returned. A file under half a megabyte, about ten thousand triangles, is
+read on the spot as before: it takes a few hundredths of a second, and a
+dialog flashed for that long is worse than none.
+
+**A mesh with no flat face sits on the side of its box.** To seat a mesh
+GuildModel looks for its flat back. A free-form piece has none, and the
+search then grew a plane from the largest run of like-facing triangles: on
+one ornament 52 triangles, 0.05 percent of its surface, tilted five degrees,
+with 13 mm of the piece on the wrong side of it. When no candidate holds a
+fair share of the surface, or the mesh passes through a candidate's plane,
+the mesh is now seated on the side of its bounding box across its thinnest
+axis, the side its surface lies nearer to, and the log says so. **Flip**
+turns it over; Spin and a drag place it from there. A simplified copy keeps
+the side its original sits on.
+
+**Facets are grouped in time that grows with their number.** The search for
+the back groups a mesh's flat patches by direction. Above four thousand
+patches the groups are found through a grid; they are the same groups, and a
+scan of 160 thousand patches is grouped in the time its size says and not in
+the square of it.
+
+***Move on the part* stays on.** The button unticked itself at every drag
+let go, because the list under it was filled again and selected its row
+again. The list's text is now rewritten in place. The translucent mesh is
+prepared once for each file and posed by its placement, where it was copied,
+moved and given its normals again at every showing (0.45 s for the largest
+ornament). A change of part puts the drag away.
+
+**The part stays on screen while it is rebuilt.** Every rebuild began by
+emptying the viewer, and the display mode went back to *Shaded* with it;
+through a two-second drag the viewer was empty for two thirds of the time.
+The last model of the same part now stays up until the new one lands, in the
+display mode you chose. A change of part, or a build that ends with nothing,
+still clears it.
+
+**No ghost of the front behind the other parts.** A front with an embossed
+mesh draws one more surface, the front without its meshes, at one percent
+opacity: a press on the part is read off it, and a surface that is fully
+clear cannot be pressed. The viewer kept that surface when another part was
+shown, so every tab but the Worktable carried a faint front behind its own
+part. This was in 2.3.0 and 2.3.1. The surface now comes and goes with the
+model it belongs to.
+
+**A cutting setting no longer rebuilds a temple or a block.** On a flat
+part, every change on the Cut tab rebuilt the solid, because some of that
+tab's fields shape it. The fields that do not are now told apart: the tools,
+the engraving step-down, the onion skin, the hand allowance, the holding,
+the fixture zone and the tip bend on a temple; the material, the tools, the
+drilling depths, the onion skin, the hand allowance, the holding and the
+fixture zone on a block. Each was proved by building the part both ways. **A
+state already built is not built again:** a value stepped up and back down,
+or a slider let go where it was picked up, builds nothing. **A flat part
+changed while its drawing is on screen is rebuilt when its model is next
+shown,** where a stale model could be shown as current.
+
+**The deboss notice speaks.** A deboss that touches nothing cuts nothing,
+and the log is meant to say so and name the gap. The notice never appeared:
+the measurement handed the geometry kernel an array it could not write to,
+the error was swallowed, and the notice with it. The arrays are copied, and
+a fault in a report is now logged instead of dropped.
+
+**A kernel chosen in Preferences rebuilds the model.** Changing the model
+kernel and pressing OK left the old kernel's model on screen until some
+other change rebuilt it. The built models are now dropped, the program is
+marked stale, and the part on screen is built again.
+
+**Preferences ▸ OK restyles nothing when the look is the same.** The palette
+and the stylesheet were set again at every OK, whatever was changed, and Qt
+then polished every widget in the window once more. Each is set only when it
+differs, as in GuildDraw.
+
+**The tool library.** A tool's former Id is never handed out again: after
+`new_tool` was renamed, the next tool added took `new_tool` once more, the
+record of the rename was lost, and a project saved under the old Id opened
+on the wrong tool without a word. The Ids a tool went by, and the Ids of
+this sitting's tools before they were renamed, now count as taken. **Enter
+in the Id field** commits the Id; it used to close Preferences as OK does,
+so an Id that was refused was never seen to be refused.
+
+**Marriage.** With Marriage on, both joints lost outline strokes in the
+views, whether or not anything was trimmed (on one corpus front 400 mm of
+2,685 in the top view, the mesh identical): only what the trim moves is now
+redrawn, and a side that marries no plane is drawn as it was. The total
+front width on a married sheet is the married solid's own; it read the
+anterior edge alone and came out 0.6 mm narrow at a splay of 6°. The sheet's
+note, the title block and the badge say *marriage* only when a plane is
+trimmed, and the note names each plane.
+
+**Marriage keeps a cat-eye's horns and the lenses' rims** (2026-12-06). The
+outer trim filed the endpiece's whole end, so a horn above the temple was cut
+back (2.1 mm on one corpus front, with a spike left). Where the top or the
+bottom is left as the design's, the end is now filed over the temple's height
+and the trim fades out beyond that edge's line, so the horn keeps its corner.
+A top or bottom trim that would move a lens aperture by more than 0.01 mm, or
+leave less than 1 mm of rim between the aperture and the filed edge, is left
+as drawn, as a step over the limit is; at a limit of 8 mm one corpus front's
+trim reached into its aperture by 1.46 mm. The readout says so: `top left,
+reaches the lens`. At 20° of splay and more the trimmed surface ended in a
+step of 0.3 to 4 mm, because the outline was read over 26 mm and the trim's
+fade needed more; the read now reaches past the fade at any splay. When the
+trim cannot be worked out, the readout says *could not be drawn; see the
+notes*, where it said *no temple hung*. With the top view off, the front
+view's width dimension stands on the points the width is read across, as
+the plan view's does; it stood on the drawn outline, 0.04 mm short of its
+own figure at 6° of splay.
+
+**One difference in a file.** A front with an embossed mesh lists its
+triangles in another order than 2.3.1 did, because the meshes are placed
+after the frame is in hand. The shape is the same; an exported STL of such a
+front is not the same bytes.
+
+### A dragged mesh keeps to its face (2026-12-06)
+
+The maker's report: a mesh moved on the part "wants to stick to the
+posterior", and placing one on the anterior felt glitchy, with several
+files. The pick was sound (from below, 111 of 113 picks over the demo front
+named the anterior). The rule was the fault: `_drag_target` took the face
+from the normal of the surface under the cursor at every move. In the usual
+view from above, that is the posterior, so a mesh set to the anterior went
+back to the posterior at the first move. Seen from below at a slant, the
+cursor crosses the walls of the lens openings and the outline, and the mesh
+hopped onto them and back. Driven through the window off screen, with the
+reference project and a dome set to the anterior, the old rule put it on
+the posterior at Z 5.3 in both views from above; the new rule keeps it on
+the anterior in all four views.
+
+- `_drag_target` keeps the face *Snap to* names (`mount.face`). On the two
+  faces the point, shifted by the grab offset, is read on the host along the
+  face's axis, as before. On the rim only a wall is landed on. It returns
+  None when the cursor gives no place on that face; the preview then leaves
+  the overlay where it is, and a release there leaves the mesh where it was.
+  A record with no known face still takes its face from the normal.
+- `Viewer3D.show_sculpt_overlay(..., face=)`: for the posterior or the
+  anterior, each move reads `_pick_on_face`. The cursor's ray
+  (`_cursor_ray`, near plane to far plane) is followed through the host to
+  its first crossing of a surface turned that way (`_face_crossing`: the
+  locator's every crossing, the polydata's outward cell normals, more than
+  half up or down). So a mesh on the anterior can be dragged from above,
+  behind the part, and a wall is never that face. The rim keeps the pick of
+  the surface seen.
+- A new mesh dropped from the file manager still lands on the face under
+  the cursor (`pick_surface`).
+- Tooltips: *Snap to* says that Move on the part keeps the mesh on that face;
+  *Move on the part* says the mesh slides on the face Snap to names, seen
+  from either side.
+- Tests: `test_the_ray_is_followed_through_the_part_to_the_face_asked_for`
+  (VTK's geometry, no window), `test_a_drag_keeps_to_the_face_it_was_given`
+  (the viewer's wiring) and `test_a_drag_keeps_the_sculpt_on_the_face_snap_to_names`
+  (the window's rule, gui; the marker count is now 121). The last lines of
+  `test_a_drop_lands_under_the_cursor_and_a_drag_reseats_on_the_face`
+  asserted the old rule (a posterior mesh let go over a wall became a rim
+  mesh) and were moved into the new test, reversed.
+
+### The window stays live, the second round (2026-12-06)
+
+The rest of the 2026-12-05 report's findings, measured the same way. The
+program each change produces is unchanged: the release check posts the front,
+the block, the worktable and a temple byte for byte as 2.3.1's tree did, and
+every corpus front's program and relief, at step-over 0.9 and 0.2, featured
+and embossed, is the same file as before the round. The first table was
+measured on the reference project of 2026-12-05, the second on the test
+project, both on a loaded machine; read the ratios.
+
+| Generate, Simulate and the bed | Before | Now |
+|---|---|---|
+| A front rebuilt after a feature, a pocket, an inlay or a mesh changed | 0.62 to 0.66 s | 0.28 to 0.32 s |
+| Simulate, after Generate | 3.0 to 3.2 s | 0.9 s |
+| Generate again | 3.3 s | 1.2 s |
+| Generate, the first time | 3.4 to 3.6 s | 2.8 s |
+| Generate's simplifier, step-over 0.9 / 0.2 | 0.49 / 1.08 s | 0.13 / 0.29 s |
+| A simulation landing on the front: the window not answering | 1.29 s | 0.45 s |
+| Simulate Bed landing | 1.58 s | 1.26 s |
+| A playback tick on the front | 19.7 ms | 5.8 ms |
+| The bed's program posted, on the window's thread | 370 ms | none; under the progress dialog |
+| A letter blueprint of the test project | 15.8 to 16.3 s | 3.2 s |
+
+| The window | Before | Now |
+|---|---|---|
+| Back to the front's tab: its groove's depth limit worked out again | 84 to 104 ms of a 150 to 164 ms switch | none |
+| A Stock field changed: the picture drawn again | 49 ms, the model shown again | the ghost box and the datum alone, one render |
+| A rebuild with Formed or Draft on: the flat model drawn and drawn over | 222 ms with Formed, 409 ms with a married Draft | prepared, not drawn |
+| The 2D view panned or zoomed over a front's program (60,000 points) | 111 ms | 25 ms |
+| The measuring tool's hover over the same | 39 to 44 ms | 0.7 ms |
+
+**One relief for Generate, Simulate and the bed.** Each built the front's
+relief from nothing, and each relief is three builds of the model: as it is,
+without its features, without its meshes. The last three reliefs are now kept
+by everything they are made from (the drawing, every model setting, the
+hinges, the inlays, the meshes' bytes, the kernel and the resolution), so a
+Simulate after Generate, or the bed after either, takes a copy. The mesh
+kernel's reliefs are kept; the raster's and the B-Rep's are built each time,
+as before.
+
+**The base is kept.** A front's base, the stock carved to its zones'
+heights, does not change when a feature, a pocket, an inlay or a mesh does,
+and it was built again at every rebuild: 284 ms of a bare front's 296. The
+last three bases are kept by what they are made from, and a test reads every
+attribute the construction touches to prove the key holds them all. The
+meshes are now placed when the model is finished, so a kept base and a new
+one give the same triangles in the same order.
+
+**The blueprint works out each view once.** The page's scale is found by
+trying each standard scale in turn, and each try drew every view again:
+seven times, 86 percent of a blueprint's time. The views do not depend on the
+scale, only their dimensions do; each view's hidden lines are now worked out
+once a blueprint and scaled. The sheets are the same, line for line.
+
+**Generate's simplifier.** The step that thins a toolpath to its arc
+tolerance called numpy for every short span, where plain arithmetic is four
+times quicker. Short spans are now worked in plain floats, in the same order
+of operations, and every program is the same to the byte.
+
+**A simulation lands sooner.** As a simulation landed, the window contoured
+the finished stock into the solid the *Solid* box shows: 502 of 841 ms on a
+front, most of it the normals that smooth shading needs. The simulation's
+worker now makes that surface with the plan, normals included, and the
+window draws it as it is. The normals are worked in numpy, because the
+geometry library holds Python's lock while it computes: on a worker its 225
+ms of normals stopped the window as surely as on the window's own thread.
+The block's rim is read off its grid of cells, 17 ms where counting every
+cell's edges took 98, and the bed's stock, too large to contour, is refused
+before its volume is made, where it was made and then refused: 338 ms at
+every Simulate Bed, and as much again on its worker.
+
+**Playback recolors what it cut.** Every tick recolored the whole block,
+15.2 ms of a 19.7 ms tick on a front. Only the points whose height or
+undercut changed are recolored now, to the colors a whole recoloring gives.
+
+**The bed's program is posted under the progress dialog,** with the nest,
+the checks and the cut time, and the log reads as it did.
+
+**The 2D view draws a program at the screen's resolution.** Every pan, zoom
+and hover stroked every point of the program in Python. The toolpaths are now
+drawn through one transform, simplified to a quarter of a pixel at the zoom
+on screen and kept for that zoom; the measuring tool's hover draws the scene
+once and its own line over it.
+
+**A Stock handle moves the ghost box while you drag it.** The Stock tab's
+sliders showed nothing until they were let go. The box and the datum follow
+the handle now; the stored program, the limits and the unsaved mark wait for
+the value you let go at. A change of stock no longer shows the part again:
+the box and the datum are replaced, the model is left as it is.
+
+**The viewer says when a build is in hand.** The part stays on screen while
+it is rebuilt, and only the status bar said that the picture was the part as
+it was. *Building…* now stands beside the viewer's own label until the new
+model lands.
+
+**A tab switch keeps the groove's limit.** Each return to the front worked
+out the deepest groove its walls allow again; it is kept for each drawing.
+
+**With Formed or Draft on, the flat model is prepared and not drawn.** A
+rebuild drew the flat model and then drew the formed one over it.
+
+**Left for later.** The married assembly is still worked out on the window's
+thread (about 190 ms of a married Draft slot). A worker would buy little for
+it while the work holds Python's lock, as most of it does. A stale build still
+finishes before the next starts: during a drag those builds are the only
+picture of the shape, and cancelling them would leave the old one up until
+the hand stops.
+
+**Older hand-offs, closed.**
+
+- **A temple with no hinge pocket bends from its tip.** The draft view took
+  a temple's hinge end from its pocket and, with no usable pocket, from the
+  wrong end. It now takes the outline's smallest x, as GuildDraw does.
+- **A new drawing's temples open unlinked when GuildDraw holds their blanks
+  apart.** They opened linked, with two sizes; the log says why they are
+  not linked and how to link them.
+- **A bed keeps what GuildModel does not know.** A key the bed format does not
+  name, such as the `machine_origin_mm` that GuildSend's table workshop
+  writes, was dropped when GuildModel saved the bed; it now rides through.
+- **The Ultra's work area.** `guild_cnc` carried the Nova's 200 mm of Y; it
+  is 300 mm, as measured on the Ultra (its Y limit trips at 301.5 mm).
+- **The bed's rapid height clears the nosepad block.** The Guild bed's
+  nosepad sub-zone stands 10 mm over the front's 6 mm sheet, and nothing read
+  it; it is now a floor for the bed program's safe Z.
+- **`docs/GMODEL-FORMAT.md`** describes the `.gmodel` as GuildSend reads it,
+  written from the code. `docs/GCAM-FORMAT.md`, which described the `.gcam`
+  and `back_cut.nc` of 1.x, is gone.
+
+**The tool library, smaller.** A `formerly` written as one word is read as
+one Id, not letter by letter; two Ids swapped in one sitting keep both
+tools' feeds; a rename whose old Id was imported again is not reported as a
+rename; and a click in the Id field with nothing typed leaves the Id
+following the Name. An older GuildModel does not know `formerly`: pressing
+OK in its Preferences writes the library without it.
 
 ### The blueprint (2026-11-09)
 
@@ -159,7 +584,7 @@ changes nothing. The blue line then grows along the foot of the field while
 it waits, and the wheel is the field's once the line is whole. It ships off
 (*No delay*): a clicked field has the wheel at once. The simulation's scrub
 bar and the turntable's speed follow the wheel directly, as before. GuildDraw
-2.3.1 carries the same rule, the same setting and the same cue.
+2.3.2 carries the same rule, the same setting and the same cue.
 
 **A newer version, told without connecting.** GuildModel asks no server what
 the newest version is, and makes no connection for it: it knows the date of

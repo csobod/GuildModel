@@ -1462,9 +1462,10 @@ class MachineProfile(BaseModel):
     name: str = "guild_cnc"
     display_name: str = "Guild CNC"
 
-    # work envelope (mm), origin lower-left, Z+ above stock
+    # work envelope (mm), origin lower-left, Z+ above stock: the Guild CNC's,
+    # a Genmitsu 3030-PROVer Ultra (guild_cnc.yaml)
     work_area_x_mm: float = 300.0
-    work_area_y_mm: float = 200.0
+    work_area_y_mm: float = 300.0
     work_area_z_mm: float = 80.0
 
     # feed / speed limits
@@ -2047,6 +2048,13 @@ class DraftParams(BaseModel):
 
     splay_deg: float = 0.0                 # the intended splay per side, from the front plane's normal
     side_tolerance_deg: float = 1.0        # the check: angle of side, left against right
+    # Marriage (2.3.2): the endpieces shown trimmed to the temples as hung,
+    # the hand step after forming and assembly (`core.draft.marriage`). It
+    # is the finished frame's look in the draft view and on the blueprint;
+    # no program cuts it. `marriage_limit_mm` is how proud a point may stand
+    # and still be brought flush: a file's worth.
+    marriage: bool = False
+    marriage_limit_mm: float = 3.0
     hinge: DraftHinge = Field(default_factory=DraftHinge)
     blueprint: BlueprintSettings = Field(default_factory=BlueprintSettings)
 
@@ -2064,6 +2072,7 @@ class DraftParams(BaseModel):
     def _held(self) -> "DraftParams":
         self.splay_deg = min(max(float(self.splay_deg), -20.0), 30.0)
         self.side_tolerance_deg = min(max(float(self.side_tolerance_deg), 0.1), 5.0)
+        self.marriage_limit_mm = min(max(float(self.marriage_limit_mm), 0.5), 8.0)
         return self
 
 
@@ -2253,6 +2262,19 @@ class WorktableZone(BaseModel):
         """True for a role that holds a component (not untagged / keep-out)."""
         return self.role not in (BedRole.UNASSIGNED, BedRole.KEEP_OUT)
 
+    def stock_tops(self) -> list[float]:
+        """The fixture's nominal stock tops on this zone, mm: its own
+        thickness and any sub-zone's in `extra` (the Guild bed's nosepad
+        block, 10 mm over the front's 6 mm sheet, which nothing read until
+        2.3.2). Floors for a bed program's rapid height."""
+        tops = [float(self.stock_thickness_mm)] if self.stock_thickness_mm else []
+        for sub in self.extra.values():
+            if isinstance(sub, dict):
+                t = sub.get("stock_thickness_mm")
+                if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0:
+                    tops.append(float(t))
+        return tops
+
     def bbox(self) -> tuple[float, float, float, float]:
         xs = [p[0] for p in self.polygon]
         ys = [p[1] for p in self.polygon]
@@ -2303,7 +2325,12 @@ class Worktable(BaseModel):
     Guild fixture via `from_fixture_dict`. The M6.5 layout machinery still consumes
     a fixture dict, so `to_fixture_dict()` bridges this model onto it until M7.5
     nests directly on the tagged zones.
+
+    A top-level key this version does not know rides through a load and a
+    save (GuildSend's `machine_origin_mm`, M13), as a zone's `extra` does.
     """
+    model_config = ConfigDict(extra="allow")
+
     name: str = "guild_cnc"
     display_name: str = "Guild CNC (standard fixture)"
     work_area_width_mm: float = 300.0

@@ -89,7 +89,16 @@ def build_palette(window: str, base: str, text: str, disabled_text: str,
 
 def apply(app: QApplication, colors: dict, stylesheet: str) -> None:
     """Style, palette, stylesheet, in that order. `colors` is the theme's
-    answer for the mode in use: the keyword arguments of `build_palette`."""
+    answer for the mode in use: the keyword arguments of `build_palette`.
+
+    The palette and the sheet are set only when they differ from the ones the
+    application has. Qt does not look: given the same sheet again it polishes
+    every widget again, and the Preferences apply the look at every OK,
+    whatever was changed. The sheet names only files that ship with the
+    program, so the same text is the same look."""
     use_fusion(app)
-    app.setPalette(build_palette(**colors))
-    app.setStyleSheet(stylesheet)
+    palette = build_palette(**colors)
+    if app.palette() != palette:
+        app.setPalette(palette)
+    if app.styleSheet() != stylesheet:
+        app.setStyleSheet(stylesheet)

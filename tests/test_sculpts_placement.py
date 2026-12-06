@@ -400,7 +400,20 @@ def test_the_makers_elements_import_whole_and_quickly():
         assert np.allclose(b[1] - b[0], raw.extents, rtol=0.02, atol=0.1), path.name
         assert src.mesh.is_watertight
         src.back = flat_back(src.mesh)[0]
-        assert src.back.exact and src.height_mm > 0.5
+        V = np.asarray(src.mesh.vertices)
+        beyond = float(((V - src.back.point) @ src.back.normal).max())
+        if src.back.bounding:
+            # A piece with no flat face (the maker's ruling, 2026-12-05): on
+            # the side of its box across its thinnest axis, all of it behind
+            # the plane, and not on a patch of its surface as before.
+            thin = int(np.argmin(b[1] - b[0]))
+            assert abs(src.back.normal[thin]) == pytest.approx(1.0), path.name
+            assert beyond <= 1e-9
+            assert src.height_mm == pytest.approx(float((b[1] - b[0])[thin]))
+        else:
+            assert src.back.exact
+            assert beyond < 0.05 * src.height_mm + 0.1, path.name   # the piece is behind its back
+        assert src.height_mm > 0.5
         assert src.height_mm < src.extent_mm
 
 
@@ -565,11 +578,68 @@ def test_a_drop_lands_under_the_cursor_and_a_drag_reseats_on_the_face(qapp, tmp_
     z = surface_z_at(host, [(-6.0, 16.0)], face="top")[0]
     assert g.mount.point[2] == pytest.approx(z, abs=1e-6)
     assert g.mount.face == "posterior"
-    # a leaning normal on the back face is seated level; a wall is the rim
+    # a leaning normal on the back face is seated level
     t = win._picked_target([0.0, 0.0, 3.0], [0.3, 0.0, 0.954])
     assert t.face == "posterior" and np.allclose(t.normal, [0, 0, 1])
-    # on a wall the hit itself is the target
-    win._on_sculpt_dropped(0, np.array([60.0, 0.0, 2.0]), np.array([1.0, 0.0, 0.0]),
-                           np.array([1.0, 0.0, 0.0]))
-    assert win.params.sculpts()[0].mount.face == "rim"
-    assert win.params.sculpts()[0].mount.point == pytest.approx([60.0, 0.0, 2.0])
+
+
+@pytest.mark.gui
+def test_a_drag_keeps_the_sculpt_on_the_face_snap_to_names(qapp, tmp_path, monkeypatch):
+    """The maker's report of 2026-12-06: a drag chose the face from the
+    surface under the cursor, so a sculpt set to the anterior went back to
+    the posterior at the first move in the usual view from above, and seen
+    from below at a slant it hopped onto the lens walls it crossed. A drag
+    now keeps to the face *Snap to* names; a wall is landed on only by a
+    sculpt on the rim, and a place off its face leaves it where it is."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from PySide6.QtWidgets import QMessageBox
+    for name in ("warning", "critical", "information"):
+        monkeypatch.setattr(QMessageBox, name, lambda *a, **k: None)
+    from guildmodel.core.model import build_castle_model
+    win = _new_window()
+    win._load_model(_gdraw(tmp_path / "m.gdraw"))
+    win._activate_workspace(0)
+    host = to_trimesh(build_castle_model(win._partition, win.params.castle_params(), []))
+    win._stage_cache[win._stage] = host
+    path = tmp_path / "crest.stl"
+    path.write_bytes(_stl(_dome(radius=3.0)))
+    xy = (-10.0, 16.0)
+    top = surface_z_at(host, [xy], face="top")[0]
+    bottom = surface_z_at(host, [xy], face="bottom")[0]
+    win._add_sculpt_from_path(str(path), at=(np.array([*xy, top]), np.array([0.0, 0.0, 1.0])))
+
+    def set_face(face):
+        f = win.params.sculpts()[0]
+        win.params.set_sculpt(0, f.model_copy(update={
+            "mount": f.mount.model_copy(update={"face": face})}))
+        win._on_sculpt_mount_changed(0, True)          # Snap to: read the host again
+        return win.params.sculpts()[0]
+
+    up, down, wall = (np.array(v, dtype=float) for v in ([0, 0, 1], [0, 0, -1], [1, 0, 0]))
+    # set to the anterior and let go where a pick from above saw the posterior
+    f = set_face("anterior")
+    assert f.mount.face == "anterior"
+    assert win._drag_target(f, None, [-7.0, 16.0, top], up, np.zeros(3)).face == "anterior"
+    win._on_sculpt_dropped(0, np.array([-7.0, 16.0, top]), up, np.zeros(3))
+    g = win.params.sculpts()[0]
+    assert g.mount.face == "anterior"
+    assert g.mount.point[:2] == pytest.approx([-7.0, 16.0], abs=1e-6)
+    assert g.mount.point[2] == pytest.approx(surface_z_at(host, [(-7.0, 16.0)], face="bottom")[0])
+    # on the posterior, a pick seen from below seats it on the posterior above
+    f = set_face("posterior")
+    win._on_sculpt_dropped(0, np.array([*xy, bottom]), down, np.zeros(3))
+    g = win.params.sculpts()[0]
+    assert g.mount.face == "posterior" and g.mount.point[2] == pytest.approx(top)
+    # a wall it passes over, with the grab carrying it off the part: it stays
+    before = list(g.mount.point)
+    assert win._drag_target(g, None, [60.0, 0.0, 2.0], wall, np.array([5.0, 0.0, 0.0])) is None
+    win._on_sculpt_dropped(0, np.array([60.0, 0.0, 2.0]), wall, np.array([5.0, 0.0, 0.0]))
+    assert win.params.sculpts()[0].mount.point == pytest.approx(before)
+    assert win.params.sculpts()[0].mount.face == "posterior"
+    # a sculpt on the rim lands on a wall, the hit itself, and on no face
+    f = set_face("rim")
+    assert f.mount.face == "rim"
+    assert win._drag_target(f, None, [*xy, top], up, np.zeros(3)) is None
+    win._on_sculpt_dropped(0, np.array([60.0, 0.0, 2.0]), wall, np.zeros(3))
+    g = win.params.sculpts()[0]
+    assert g.mount.face == "rim" and g.mount.point == pytest.approx([60.0, 0.0, 2.0])

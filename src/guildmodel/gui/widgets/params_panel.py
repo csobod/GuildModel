@@ -287,6 +287,9 @@ class ParamsPanel(QTabWidget):
     # shape it describes is worth showing. Separate from `castle_changed`
     # because the two want different work — see `_connect_live_handles`.
     castle_sliding = Signal()
+    # A Stock-tab handle is being dragged (C13 of 2026-12-05): the ghost box
+    # follows it; the settled value still arrives on `stock_changed`.
+    stock_sliding = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -343,8 +346,7 @@ class ParamsPanel(QTabWidget):
         # so it is re-derived after every change rather than only at build time.
         # Connected here, before the window connects its rebuild, so the ranges a
         # rebuild is about to be measured against are already current.
-        self._groove_ceiling: float | None = None
-        self._groove_ceiling_for = None
+        self._groove_ceilings: list = []   # (partition, ceiling), newest first
         self._limits_ready = True
         self.castle_changed.connect(self._refresh_limits)
         self.stock_changed.connect(self._refresh_limits)
@@ -945,6 +947,12 @@ class ParamsPanel(QTabWidget):
     def set_sculpts(self, features: list[SculptFeature]) -> None:
         self.embossing.set_sculpts(features)
 
+    def put_sculpt_drag_away(self) -> None:
+        """Untick *Move on the part* on either Embossing group, saying so to
+        the window (a change of part: the overlay belongs to the part left)."""
+        for group in (self.embossing_front, self.embossing_temple):
+            group.put_drag_away()
+
     def set_edge_features(self, features: list[EdgeFeature]) -> None:
         self._edge_features = [f.model_copy() for f in (features or [])]
         self._refresh_edge_list()
@@ -1543,26 +1551,33 @@ class ParamsPanel(QTabWidget):
             "stock.pad_block_width_mm": self.pad_width,
         }
 
+    #: Partitions whose groove ceiling is kept: the fronts of a project.
+    _GROOVE_KEPT = 4
+
     def _groove_depth_ceiling(self) -> float | None:
         """The deepest groove this drawing's apertures survive, or None.
 
         Costs a castle re-partition per probe — about 0.6 s for the search — so
         it is computed only when the groove is actually on, and cached against
-        the partition it was measured from. None while the groove is off leaves
-        the depth control its full range; nothing is being built from it.
+        the partition it was measured from: the last few, so a switch to a
+        temple's tab and back does not probe again (C7 of the 2026-12-05 hunt:
+        84 to 104 ms of a 150 to 164 ms switch). None while the groove is off
+        leaves the depth control its full range; nothing is being built from it.
         """
         part = getattr(self, "_partition", None)
         if part is None or not self.groove_enable.isChecked():
             return None
-        if getattr(self, "_groove_ceiling_for", None) is part:
-            return self._groove_ceiling
-        from guildmodel.core.project.limits import max_groove_depth
+        for seen, ceiling in self._groove_ceilings:
+            if seen is part:
+                return ceiling
+        from guildmodel.core.project import limits
 
         try:
-            ceiling = max_groove_depth(part, high=self.groove_depth.hard_range()[1])
+            ceiling = limits.max_groove_depth(part, high=self.groove_depth.hard_range()[1])
         except Exception:
             ceiling = None        # never let a probe stop the panel from painting
-        self._groove_ceiling_for, self._groove_ceiling = part, ceiling
+        # the partition is held, so an id is never another's
+        self._groove_ceilings = [(part, ceiling)] + self._groove_ceilings[:self._GROOVE_KEPT - 1]
         return ceiling
 
     def _refresh_limits(self) -> None:
@@ -1628,10 +1643,10 @@ class ParamsPanel(QTabWidget):
         than a missing connection.
 
         The **Stock** tab is deliberately not walked. Its numbers move the ghost
-        box drawn around the part, not the part, and `_on_stock_changed` already
-        redraws that from the cached mesh. Feeding them into the model rebuild
-        would make dragging a blank dimension the most expensive thing here and
-        buy nothing.
+        box drawn around the part, not the part. Feeding them into the model
+        rebuild would make dragging a blank dimension the most expensive thing
+        here and buy nothing; they report on `stock_sliding` instead, which
+        moves the ghost alone.
         """
         for handle in self.widget(self._tab_castle).findChildren(ParamSlider):
             handle.sliding.connect(self.castle_sliding)
@@ -1721,6 +1736,7 @@ class ParamsPanel(QTabWidget):
         for sb in (self.blank_length, self.blank_width, self.blank_thickness,
                    self.pad_length, self.pad_width, self.pad_thickness):
             sb.valueChanged.connect(self.stock_changed)
+            sb.sliding.connect(self.stock_sliding)
         self.use_pad_block.toggled.connect(self._on_pad_block_toggled)
         self.use_pad_block.toggled.connect(self.stock_changed)
 
@@ -2085,9 +2101,9 @@ class ParamsPanel(QTabWidget):
         self._partition = partition
         # Both are measured against the drawing: the stock ceilings from where
         # each zone's footprint stands, the groove ceiling from how far the
-        # apertures can shrink. A new drawing invalidates both.
-        self._groove_ceiling = None
-        self._groove_ceiling_for = None
+        # apertures can shrink. The groove's is kept per partition
+        # (`_groove_depth_ceiling`), so a new drawing's is probed afresh and
+        # a tab switch back to the same front is not.
         # The edge-feature span picker lists this drawing's zones (M17), so it has
         # to be rebuilt whenever the drawing changes.
         if hasattr(self, "ef_zones"):
@@ -2473,14 +2489,23 @@ class ParamsPanel(QTabWidget):
             "drawn on the INLAY layer). A seat may name its own tool in the Inlays "
             "list on the Model tab and then posts as its own Inlays operation.")
 
-    def refresh_tool_lists(self) -> None:
+    def refresh_tool_lists(self, renamed: dict | None = None) -> None:
         """Repopulate every tool combo from the (possibly edited) library, keeping
         the current selection where it still exists (BUILDPLAN M7.8 — called after
-        the Preferences ▸ Tools editor closes)."""
+        the Preferences ▸ Tools editor closes). `renamed` is old id -> new id
+        for the tools whose id was changed there (2.3.2): a selection, a
+        seat's own tool and the per-tool feeds follow the tool to its new id."""
         names = _tool_names()
+        renamed = dict(renamed or {})
+        # lifted out first, then put back: two Ids trading places keep both
+        moved = [(renamed[k], self._tool_feeds.pop(k))
+                 for k in [k for k in self._tool_feeds if k in renamed]]
+        for new, feeds in moved:
+            self._tool_feeds.setdefault(new, feeds)
 
         def _repop(cb, *, sentinel: bool = False) -> None:
             cur = cb.currentText()
+            cur = renamed.get(cur, cur)
             cb.blockSignals(True)
             cb.clear()
             if sentinel:
@@ -2502,7 +2527,7 @@ class ParamsPanel(QTabWidget):
                 _repop(cb)
         for grp in (getattr(self, "inlays_front", None), getattr(self, "inlays_temple", None)):
             if grp is not None:
-                grp.set_tool_names(names)
+                grp.set_tool_names(names, renamed)
         self._refresh_tool_feed_rows()      # a tool's flutes/Ø/feeds may have changed
 
     def _build_material_group(self, lay: QVBoxLayout) -> None:

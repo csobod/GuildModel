@@ -273,6 +273,34 @@ def test_bed_yaml_round_trip(tmp_path):
         wt.zone("front").extra["flip_axis_x_mm"])
 
 
+def test_a_beds_keys_this_version_does_not_know_are_kept(tmp_path):
+    """GuildSend (M13) keeps a bed's place on each machine under
+    `machine_origin_mm`, at the file's top level. GuildModel read the bed
+    and wrote it back without the key, so a bed saved here lost what the
+    operator had taught GuildSend. A key the model does not know rides
+    through, as a zone's `extra` does; the model's own keys are untouched."""
+    p = tmp_path / "taught.bed"
+    save_bed(default_worktable(), p)
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    taught = {"guild_ultra": [12.5, 4.0]}
+    data["machine_origin_mm"] = taught
+    p.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    back = load_bed(p)
+    assert back.name == "guild_cnc" and len(back.zones) == len(default_worktable().zones)
+    out = tmp_path / "again.bed"
+    save_bed(back, out)
+    again = yaml.safe_load(out.read_text(encoding="utf-8"))
+    assert again["machine_origin_mm"] == taught
+    # and through a project
+    from guildmodel.core.project.gmodel import save_gmodel, load_gmodel
+    proj = ProjectSchema(job_name="Bed")
+    proj.worktable = back
+    path = tmp_path / "taught.gmodel"
+    save_gmodel(path, project=proj, dxf_bytes=b"dxf")
+    wt = load_gmodel(path).project.worktable
+    assert wt.model_dump(mode="json")["machine_origin_mm"] == taught
+
+
 def test_worktable_round_trips_through_gmodel(tmp_path):
     from guildmodel.core.project.gmodel import save_gmodel, load_gmodel
     proj = ProjectSchema(job_name="Bed")
@@ -484,3 +512,20 @@ def test_worktable_tab_load_bed_size_and_remove(tmp_path, monkeypatch):
     win._on_remove_region()
     assert len(win._worktable.zones) == n0 - 1
     assert zid not in {z.id for z in win._worktable.zones}
+
+
+def test_the_nosepad_sub_zones_stock_is_a_floor_for_the_bed_programs_rapids():
+    """The 2.3.2 sweep (A2): the Guild bed's front zone carries a nosepad
+    sub-zone 10 mm thick (a 4 mm block on the 6 mm sheet), and nothing read
+    it: the bed program's rapid height took the zone's 6 mm as its floor.
+    A zone's stock tops are its own thickness and any sub-zone's."""
+    wt = default_worktable()
+    front = wt.zone("front")
+    assert front.stock_thickness_mm == pytest.approx(6.0)
+    assert sorted(front.stock_tops()) == pytest.approx([6.0, 10.0])
+    temple = wt.zone("temple_right")
+    assert temple.stock_tops() == pytest.approx([4.0])
+    # a value that is not a thickness is not one
+    odd = front.model_copy(update={"extra": {"a": {"stock_thickness_mm": "ten"}},
+                                   "stock_thickness_mm": None})
+    assert odd.stock_tops() == []

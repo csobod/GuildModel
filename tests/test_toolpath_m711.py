@@ -37,6 +37,97 @@ def test_dxf_canvas_toolpath_overlay(qapp):
     assert c._toolpaths == [] and c._tp_highlight is None
 
 
+def _canvas_with_a_program(n_paths=40, per_path=400):
+    """A canvas with a design and a program of many points, a front's worth."""
+    import math
+
+    from guildmodel.gui.widgets.dxf_canvas import DxfCanvas
+    c = DxfCanvas()
+    c.resize(640, 400)
+    c.set_layers({"OUTLINE": [[(0, 0), (120, 0), (120, 50), (0, 50), (0, 0)]]})
+    paths = [[(60 + (10 + i) * math.cos(t * 2 * math.pi / per_path),
+               25 + (5 + i * 0.4) * math.sin(t * 2 * math.pi / per_path))
+              for t in range(per_path + 1)] for i in range(n_paths)]
+    c.set_toolpaths([{"name": "Rough", "color": "#e0563b", "paths": paths},
+                     {"name": "Perimeter", "color": "#3b86e0",
+                      "paths": [[(0, 0), (120, 0), (120, 50), (0, 50), (0, 0)]]}])
+    return c
+
+
+def test_the_toolpaths_are_drawn_where_their_points_are(qapp):
+    """C11 of the 2026-12-05 hunt: the overlay is drawn through the
+    painter's transform from polylines made once; the strokes land on the
+    screen where the points are, and a hidden op is not drawn."""
+    c = _canvas_with_a_program(n_paths=1, per_path=8)
+    shown = c.grab().toImage()
+    c.set_toolpath_visible("Perimeter", False)
+    hidden = c.grab().toImage()
+
+    def differs(x, y):
+        q = c._world_to_screen(x, y)
+        return any(shown.pixelColor(int(q.x()) + dx, int(q.y()) + dy)
+                   != hidden.pixelColor(int(q.x()) + dx, int(q.y()) + dy)
+                   for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+    for x, y in ((60.0, 0.0), (120.0, 25.0), (30.0, 50.0), (0.0, 10.0)):   # on the perimeter
+        assert differs(x, y), (x, y)
+    for x, y in ((30.0, 25.0), (100.0, 40.0)):                           # inside it, clear
+        assert not differs(x, y), (x, y)
+    # the polylines are made once a zoom, not once a paint, and stray from
+    # the points by no more than a quarter of a pixel
+    import numpy as np
+    import shapely
+    c.set_toolpath_visible("Perimeter", True)
+    made = {k: v[5] for k, v in c._tp_shapes.items()}
+    c._offset = c._offset + type(c._offset)(7.0, 3.0)        # a pan
+    c.grab()
+    assert all(c._tp_shapes[k][5] is v for k, v in made.items())
+    c._scale *= 3.0                                           # a zoom past the half-octave
+    c.grab()
+    assert all(c._tp_shapes[k][5] is not v for k, v in made.items())
+    dense = _canvas_with_a_program(n_paths=3, per_path=2000)
+    dense.grab()
+    for op in dense._toolpaths:
+        polylines, _rapids = dense._toolpath_shapes(op)
+        for path, poly in zip(op["paths"], polylines):
+            drawn = shapely.LineString([(poly[i].x(), poly[i].y()) for i in range(len(poly))])
+            pts = shapely.points(np.asarray(path))
+            assert float(shapely.distance(pts, drawn).max()) * dense._scale <= 0.25 + 1e-9
+            assert len(poly) <= len(path)
+    rough = dense._toolpath_shapes(dense._toolpaths[0])[0]
+    assert sum(len(p) for p in rough) < 0.5 * sum(len(p) for p in dense._toolpaths[0]["paths"])
+
+
+def test_a_measure_hover_draws_the_scene_as_it_was_and_the_measure_over_it(qapp, monkeypatch):
+    """C11: a hover in the measure tool repainted every toolpath point. The
+    scene is kept as a picture while measuring; a hover draws the picture
+    and the measure, and the picture is what a full paint draws."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    c = _canvas_with_a_program()
+    c.grab()                                  # the first paint takes the resize it was owed
+    c.set_measure_mode(True)
+    full = c.grab().toImage()
+    scene_paints = []
+    real = type(c)._draw_scene
+    monkeypatch.setattr(type(c), "_draw_scene",
+                        lambda self, p: (scene_paints.append(1), real(self, p))[1])
+    for x in (100.0, 140.0, 180.0):
+        ev = QMouseEvent(QEvent.Type.MouseMove, QPointF(x, 120.0), QPointF(x, 120.0),
+                         Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                         Qt.KeyboardModifier.NoModifier)
+        c.mouseMoveEvent(ev)
+        c.grab()
+    assert scene_paints == [], "a hover drew the scene again"
+    assert c._measure_hover is not None
+    # anything else that changes the scene draws it afresh
+    c.set_toolpath_highlight("Rough")
+    c.grab()
+    assert scene_paints == [1]
+    c.set_toolpath_highlight(None)
+    c._measure_hover = None
+    assert c.grab().toImage() == full
+
+
 def test_op_overlay_from_ops_drops_z(qapp):
     from guildmodel.gui.app import _op_overlay
     from guildmodel.core.cam.castle_ops import CamOp

@@ -24,6 +24,10 @@ rather than sampled at a point.
 """
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import threading
+from collections import OrderedDict
 from typing import Callable, Optional
 
 import numpy as np
@@ -498,6 +502,168 @@ def cam_relief(build, partition: CastlePartition, castle: CastleParams,
 FORMED_WALL_MM = 1.0
 
 
+# ------------------------------------------------------------------ kept reliefs
+
+#: How many reliefs `castle_relief` keeps. Generate, Simulate and the
+#: worktable each ask for the same front's relief, and each used to build it
+#: again: three kernel builds a time. Three kept: that front, a second front
+#: in the project, and the bed's verdict at its own resolution. 0 keeps none.
+RELIEFS_KEPT = 3
+
+_reliefs: "OrderedDict[tuple, CastleRelief]" = OrderedDict()
+_reliefs_lock = threading.Lock()
+
+
+class _Same:
+    """An object standing for itself in a key: equal only to itself, and
+    held, so its `id` cannot pass to another while the key lives."""
+
+    __slots__ = ("obj",)
+
+    def __init__(self, obj) -> None:
+        self.obj = obj
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, _Same) and other.obj is self.obj
+
+    def __hash__(self) -> int:
+        return id(self.obj)
+
+
+def _hex(value) -> str:
+    return float(value).hex()
+
+
+def _content(value):
+    """A value by what it holds: a polygon by its WKB, an array by its
+    numbers, a list by its members, a dataclass by its fields; anything else
+    by itself (`_Same`)."""
+    if value is None or isinstance(value, (str, bytes, bool, int)):
+        return value
+    if isinstance(value, float):
+        return _hex(value)
+    wkb = getattr(value, "wkb", None)
+    if wkb is not None:
+        return wkb
+    if isinstance(value, np.ndarray):
+        return (value.shape, str(value.dtype),
+                hashlib.blake2b(np.ascontiguousarray(value).tobytes(), digest_size=16).digest())
+    if isinstance(value, (list, tuple)):
+        return tuple(_content(v) for v in value)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return (type(value).__name__,) + tuple(
+            _content(getattr(value, f.name)) for f in dataclasses.fields(value))
+    return _Same(value)
+
+
+def _partition_content(partition: CastlePartition) -> tuple:
+    """What the partition holds, so one changed in place is not taken for
+    the one kept: every zone and seam whole, the body, the holes, and the
+    source curves by identity (each a curve object the partition holds)."""
+    return (
+        partition.body.wkb,
+        tuple((z.name, z.kind, z.side, z.polygon.wkb) for z in partition.zones),
+        tuple((e.name, e.canonical, e.side, tuple(e.zone_names), e.cut.wkb)
+              for e in partition.edges),
+        bool(partition.matched),
+        tuple(h.wkb for h in partition.holes),
+        tuple(sorted((repr(k), id(v)) for k, v in partition.source_curves.items())),
+    )
+
+
+def _sources_key(sources) -> tuple:
+    """The sculpts' sources: bytes by a digest of the bytes themselves (a
+    name that lies about its file is not trusted), a loaded source by
+    identity."""
+    out = []
+    for sha, src in sorted((sources or {}).items(), key=lambda kv: str(kv[0])):
+        if isinstance(src, (bytes, bytearray, memoryview)):
+            data = bytes(src) if isinstance(src, memoryview) else src
+            out.append((str(sha), len(data), hashlib.blake2b(data, digest_size=16).digest()))
+        else:
+            out.append((str(sha), _Same(src)))
+    return tuple(out)
+
+
+def _relief_key(partition, castle, hinges, kernel, resolution, margin, inlays,
+                sculpt_sources, forming, bridge) -> tuple | None:
+    """Everything `castle_relief` builds a relief from, or None when it cannot
+    be said (and then nothing is kept).
+
+    The partition by identity, held, as the window holds one object a part,
+    and by what it holds besides, so one changed in place builds again. The
+    castle parameters whole. The pockets and the seats by their polygons, in
+    order. The kernel as resolved, the resolution, the margin, the sculpts'
+    sources (`_sources_key`). The forming and the bridge only for a pressed
+    blank, the one case that reads them. This module's constants the relief
+    reads as it runs. The base inside the builds keeps its own key
+    (`model.build._base_key`).
+    """
+    try:
+        preformed = forming is not None and bool(getattr(castle.stock, "preformed", False))
+        return (
+            _Same(partition),
+            _partition_content(partition),
+            castle.model_dump_json(),
+            _content(list(hinges)),
+            _content(list(inlays)),
+            str(kernel),
+            _hex(resolution),
+            _hex(margin),
+            _sources_key(sculpt_sources),
+            (forming.model_dump_json(), _content(bridge)) if preformed else None,
+            (_hex(FEATURE_BAND_MM), _hex(FORMED_WALL_MM), int(_MAX_PAIRS)),
+        )
+    except Exception:                                             # noqa: BLE001
+        return None
+
+
+def _own_copy(relief: CastleRelief) -> CastleRelief:
+    """A relief the caller may change without reaching anyone else's: every
+    array and height field copied, every list a new list. Polygons and the
+    partition are shared, being treated as values everywhere."""
+    changes = {}
+    for f in dataclasses.fields(relief):
+        value = getattr(relief, f.name)
+        if isinstance(value, np.ndarray):
+            changes[f.name] = value.copy()
+        elif isinstance(value, Heightfield):
+            changes[f.name] = dataclasses.replace(value, z=value.z.copy())
+        elif isinstance(value, list):
+            changes[f.name] = list(value)
+    return dataclasses.replace(relief, **changes)
+
+
+def _kept_relief(key) -> CastleRelief | None:
+    if key is None:
+        return None
+    with _reliefs_lock:
+        kept = _reliefs.get(key)
+        if kept is None:
+            return None
+        _reliefs.move_to_end(key)
+    return _own_copy(kept)
+
+
+def _keep_relief(key, relief: CastleRelief) -> CastleRelief:
+    """Keep a copy of `relief` under `key` and hand the caller the original."""
+    if key is None or RELIEFS_KEPT <= 0:
+        return relief
+    kept = _own_copy(relief)
+    with _reliefs_lock:
+        _reliefs[key] = kept
+        _reliefs.move_to_end(key)
+        while len(_reliefs) > RELIEFS_KEPT:
+            _reliefs.popitem(last=False)
+    return relief
+
+
+def forget_reliefs() -> None:
+    """Drop the kept reliefs (a new project; a test's clean slate)."""
+    with _reliefs_lock:
+        _reliefs.clear()
+
+
 def map_polygon_xy(fmap, poly: Polygon, z: float = 0.0) -> Polygon:
     """`poly`'s rings through the forming map at height `z`, as the polygon
     their formed x, y make: the formed part's footprint of a flat ring (M25).
@@ -566,8 +732,25 @@ def castle_relief(partition: CastlePartition, castle: CastleParams,
     `CastleRelief` and cannot import either kernel, which `test_kernel_flip_mn3`
     checks by AST. Choosing the surface is the caller's job; cutting it is the
     CAM's.
+
+    **The last few reliefs are kept** (`RELIEFS_KEPT`), by everything they
+    are made from (`_relief_key`): Generate, Simulate and the worktable ask
+    for the same front's relief, and each built it again. The mesh kernel's
+    only, and a pressed blank's, which the mesh kernel builds whatever the
+    preference. Each caller is handed its own copy (`_own_copy`), so what one
+    does to its arrays reaches neither the kept relief nor the next caller.
+    `tests/test_relief_kept.py` holds the key and the copies.
     """
     kernel = resolve_kernel(kernel)
+    hinges, inlays = list(hinges), list(inlays)
+    pressed = forming is not None and bool(getattr(castle.stock, "preformed", False))
+    key = (_relief_key(partition, castle, hinges, kernel, resolution, margin, inlays,
+                       sculpt_sources, forming, bridge)
+           if RELIEFS_KEPT > 0 and (kernel == "mesh" or pressed) else None)
+    kept = _kept_relief(key)
+    if kept is not None:
+        _report(progress, "Relief ready", 0.92)
+        return kept
     # A pre-formed blank (M25): the target is the formed model, so the mesh
     # kernel builds it whatever the preference says (it is the one that
     # warps), and the pressed slab's envelopes ride on the relief.
@@ -686,17 +869,18 @@ def castle_relief(partition: CastlePartition, castle: CastleParams,
         thick = (relief.field.z - relief.stock_bottom.z) > FORMED_WALL_MM
         relief.inside = relief.inside & thick
         relief.zone_index = np.where(relief.inside, relief.zone_index, -1)
-        return relief
-    if kernel == "mesh":
+    elif kernel == "mesh":
         from .model.zmap import mesh_cam_relief
-        return mesh_cam_relief(partition, castle, hinges, resolution, margin,
-                               progress, inlays=inlays,
-                               sculpt_sources=sculpt_sources)
-    if kernel == "brep":
+        relief = mesh_cam_relief(partition, castle, hinges, resolution, margin,
+                                 progress, inlays=inlays,
+                                 sculpt_sources=sculpt_sources)
+    elif kernel == "brep":
         from .solid.zmap import solid_cam_relief
-        return solid_cam_relief(partition, castle, hinges, resolution, margin,
-                                progress=progress, inlays=inlays)
-    from .relief.castle import build_castle_relief
-    return build_castle_relief(partition, castle, list(hinges),
-                               resolution=resolution, margin=margin,
-                               progress=progress, inlay_polys=list(inlays))
+        relief = solid_cam_relief(partition, castle, hinges, resolution, margin,
+                                  progress=progress, inlays=inlays)
+    else:
+        from .relief.castle import build_castle_relief
+        relief = build_castle_relief(partition, castle, list(hinges),
+                                     resolution=resolution, margin=margin,
+                                     progress=progress, inlay_polys=list(inlays))
+    return _keep_relief(key, relief)

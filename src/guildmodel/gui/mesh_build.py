@@ -21,6 +21,8 @@ and it defers the heavy imports (OCP is 264 MB) to call time.
 """
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from typing import Callable, Optional
 
 ProgressFn = Optional[Callable[[str, float], None]]
@@ -79,6 +81,57 @@ def build_component_mesh(spec: dict, *, resolution: float,
     if mode == "temple":
         return _build_temple(spec, resolution, progress)
     return _build_block(spec, resolution, progress)
+
+
+def expected_bodies(spec: dict) -> int:
+    """How many closed bodies a build of `spec` is meant to be: one per rim
+    for a front with separated rims (`CastlePartition.parts`), one for
+    everything else."""
+    if spec.get("mode") in KERNEL_MODES:
+        parts = getattr(spec.get("partition"), "parts", None)
+        if parts:
+            return len(parts)
+    return 1
+
+
+def spec_sculpts(spec: dict) -> list:
+    """The enabled sculpt records of the part a spec builds (a front's
+    castle or a temple), as its build bakes them."""
+    part = spec.get("castle") if spec.get("mode") in KERNEL_MODES else spec.get("temple")
+    if part is None or not getattr(part, "sculpts", None):
+        return []
+    return list(part.resolved_sculpts())
+
+
+def judge_mesh(mesh, spec: dict, *, resolution: float, progress: ProgressFn = None):
+    """Check the mesh a build has just made and leave the answers on it.
+
+    * ``mesh.metadata["verdict"]``: ``(expected bodies, MeshVerdict)``, the
+      tessellation oracle (`core.mesh_check.verify_mesh`).
+    * ``mesh.metadata["sculpt_report"]``: a `SculptReport`, when the part
+      carries enabled sculpts and their sources (the undercut area, and each
+      deboss's gap to the part).
+
+    These are pure functions of the mesh. The window ran them on its own
+    thread when the build landed, after every build and on a part's first
+    showing: 1.5 s at 400 thousand triangles, which an engraved temple
+    reaches at its 0.1 mm preview, and 2.3 s with a large ornament baked in
+    (the report of 2026-12-05). The workers call this; the window reads the
+    metadata and computes only what is not there. Returns the mesh."""
+    from guildmodel.core.mesh_check import verify_mesh
+
+    if mesh is None:
+        return mesh
+    if progress is not None:
+        progress("Checking", 0.98)
+    bodies = expected_bodies(spec)
+    mesh.metadata["verdict"] = (bodies, verify_mesh(mesh, expected_bodies=bodies))
+    sculpts = spec_sculpts(spec)
+    sources = spec.get("sculpt_sources") or {}
+    if sculpts and sources:
+        from guildmodel.core.model.sculpt import sculpt_report
+        mesh.metadata["sculpt_report"] = sculpt_report(mesh, sculpts, sources, resolution)
+    return mesh
 
 
 #: The build modes the model kernel applies to. A temple and a base-curve
@@ -143,6 +196,194 @@ def _build_castle_solid(spec, progress):
     return tess.to_trimesh(), tess.edges, None
 
 
+#: A temple's fields that no builder reads: its cutting settings, kept on the
+#: same record as its shape. Read only by `core/cam`, the bed simulation and
+#: the draft view. A change to one of them builds nothing
+#: (`spec_digest`); `tests/test_build_digest.py` builds the temple both ways
+#: for every name here, and a name added without its proof fails there.
+TEMPLE_CAM_ONLY = frozenset({
+    "engrave_stepdown_mm", "engrave_tool", "hinge_tool", "profile_tool", "emboss_tool",
+    "onion_skin_mm", "hand_finishing_allowance_mm", "holding", "fixture_zone", "tip_bend",
+})
+
+#: The same for a base-curve template.
+BLOCK_CAM_ONLY = frozenset({
+    "material", "profile_tool", "onion_skin_mm", "hand_finishing_allowance_mm", "holding",
+    "drill_tool", "peck_depth_mm", "drill_breakthrough_mm", "fixture_zone",
+})
+
+
+class _Same:
+    """An object standing for itself in a digest: equal only to itself, and
+    held, so its `id` cannot pass to another while the digest lives."""
+
+    __slots__ = ("obj",)
+
+    def __init__(self, obj) -> None:
+        self.obj = obj
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, _Same) and other.obj is self.obj
+
+    def __hash__(self) -> int:
+        return id(self.obj)
+
+
+def _content_key(value):
+    """A drawing's geometry by what it holds: a polygon by its coordinates,
+    an array by its numbers, a list by its members; anything else by
+    itself."""
+    import hashlib
+
+    import numpy as np
+    if value is None or isinstance(value, (str, bytes, int, float, bool)):
+        return value
+    wkb = getattr(value, "wkb", None)
+    if wkb is not None:
+        return wkb
+    if isinstance(value, np.ndarray):
+        return (value.shape, str(value.dtype),
+                hashlib.blake2b(np.ascontiguousarray(value).tobytes(), digest_size=16).digest())
+    if isinstance(value, (list, tuple)):
+        return tuple(_content_key(v) for v in value)
+    return _Same(value)
+
+
+def spec_digest(spec: dict, *, resolution: float, kernel: str = "raster"):
+    """What a build of `spec` is made from. Two specs with equal digests
+    build the same mesh, so the second need not be built; None when it
+    cannot be said, and then nothing is skipped.
+
+    A flat part's digest leaves out the fields no builder reads
+    (`TEMPLE_CAM_ONLY`, `BLOCK_CAM_ONLY`). A front's takes its castle
+    parameters whole: some of them shape nothing (the stock, the onion
+    skin), but the viewer draws the stock with the model, so a change to
+    one is shown by the same path as any other. The partition is itself
+    (the window holds one object a part); the sculpts' sources go by their
+    names, which are their contents' sha256.
+    """
+    try:
+        mode = spec.get("mode", "castle")
+        sources = tuple(sorted(spec.get("sculpt_sources") or ()))
+        res = float(resolution)
+        if mode == "temple":
+            out = ("temple", _content_key(spec["outline"]),
+                   spec["temple"].model_dump_json(exclude=set(TEMPLE_CAM_ONLY)),
+                   _content_key(list(spec.get("hinge") or ())),
+                   _content_key(list(spec.get("inlay") or ())),
+                   _content_key(list(spec.get("engraving") or ())),
+                   _content_key(list(spec.get("graphics") or ())), res, sources)
+        elif mode == "block":
+            out = ("block", _content_key(spec["lens"]),
+                   spec["block"].model_dump_json(exclude=set(BLOCK_CAM_ONLY)), res)
+        else:
+            out = (mode, _Same(spec["partition"]), spec["castle"].model_dump_json(),
+                   _content_key(list(spec.get("hinge") or ())),
+                   _content_key(list(spec.get("inlay") or ())),
+                   str(spec.get("stage", "pockets")), res, str(kernel), sources)
+        hash(out)
+        return out
+    except Exception:                                             # noqa: BLE001
+        return None
+
+
+#: How many frames without their sculpts are kept. Two: the part on screen
+#: and one other (the blueprint and the export build the same front; a second
+#: front in the project takes the other place).
+HOSTS_KEPT = 2
+
+
+class _KeptHost:
+    """One frame front built without its sculpts: the Manifold the sculpts are
+    baked into, and its surface as a trimesh, made the first time a build
+    asks for it.
+
+    Both are read and never written after this is made. The Manifold is
+    evaluated before it is kept (`_keep_host`), because a tree of operations
+    not yet carried out is worked out on first use, and two builds may reach
+    it at once. The trimesh is the one object every build hands on as
+    `metadata["sculpt_host"]`; the window casts rays at it and draws it, and
+    changes nothing in it.
+    """
+
+    __slots__ = ("partition", "model", "_trimesh", "_lock")
+
+    def __init__(self, partition, model) -> None:
+        self.partition = partition      # held, so its `id` in the key stays its own
+        self.model = model
+        self._trimesh = None
+        self._lock = threading.Lock()
+
+    def trimesh(self):
+        from guildmodel.core.model import to_trimesh
+        with self._lock:
+            if self._trimesh is None:
+                self._trimesh = to_trimesh(self.model)
+            return self._trimesh
+
+
+_hosts: "OrderedDict[tuple, _KeptHost]" = OrderedDict()
+_hosts_lock = threading.Lock()
+
+
+def _shape_key(shape):
+    """A polygon by its coordinates; anything else by itself."""
+    wkb = getattr(shape, "wkb", None)
+    return wkb if wkb is not None else shape
+
+
+def _host_key(spec, castle):
+    """What the frame without its sculpts is built from, or None when it
+    cannot be said (and then nothing is kept).
+
+    The partition is taken by identity: the window holds one object for a
+    part from its import to the next, nothing changes one in place, and
+    writing out its rings at every build would cost more than it saves. The
+    castle parameters go whole but for `sculpts`; some of them shape nothing
+    (the stock, the onion skin), and a change to one of those builds the
+    frame once more than it need, which is the safe side to err on.
+    """
+    try:
+        bare = castle.model_copy(update={"sculpts": []})
+        key = (id(spec["partition"]), bare.model_dump_json(),
+               tuple(_shape_key(p) for p in (spec.get("hinge") or ())),
+               tuple(_shape_key(p) for p in (spec.get("inlay") or ())))
+        hash(key)
+        return key
+    except Exception:                                             # noqa: BLE001
+        return None
+
+
+def _kept_host(key, partition):
+    if key is None:
+        return None
+    with _hosts_lock:
+        kept = _hosts.get(key)
+        if kept is None or kept.partition is not partition:
+            return None
+        _hosts.move_to_end(key)
+        return kept
+
+
+def _keep_host(key, partition, model) -> _KeptHost:
+    kept = _KeptHost(partition, model)
+    if key is None:
+        return kept
+    model.num_tri()                     # carried out here, on the thread that built it
+    with _hosts_lock:
+        _hosts[key] = kept
+        _hosts.move_to_end(key)
+        while len(_hosts) > HOSTS_KEPT:
+            _hosts.popitem(last=False)
+    return kept
+
+
+def forget_hosts() -> None:
+    """Drop the kept frames (a new project; the tests)."""
+    with _hosts_lock:
+        _hosts.clear()
+
+
 def _build_castle_mesh(spec, progress):
     """The Manifold path: closed by construction, with its creases for edges.
 
@@ -161,14 +402,25 @@ def _build_castle_mesh(spec, progress):
     from guildmodel.core.model import (build_castle_model, feature_edges,
                                        placed_sculpts, to_trimesh)
 
-    # The sculpts (M22): the castle's records under their transforms, from
-    # the sources the spec carries by sha256 (bytes or loaded).
+    # The frame without its sculpts: kept from the last build when nothing
+    # that shapes it has changed (`_KeptHost`), so a mesh that only moved is
+    # baked into the frame already made.
     castle = spec["castle"]
+    key = _host_key(spec, castle)
+    kept = _kept_host(key, spec["partition"])
+    if kept is None:
+        model = build_castle_model(
+            spec["partition"], castle, spec["hinge"], progress=progress,
+            inlays=spec.get("inlay", ()))
+        kept = _keep_host(key, spec["partition"], model)
+    model = kept.model
+    # The sculpts (M22): the castle's records under their transforms, from
+    # the sources the spec carries by sha256 (bytes or loaded). Placed after
+    # the frame is in hand, kept or new: the kernel lists a result's
+    # triangles by the age of what they came from, and placed first on a new
+    # frame and last on a kept one, the same part came out in two orders.
     sculpts = (placed_sculpts(castle.resolved_sculpts(), spec.get("sculpt_sources") or {})
                if getattr(castle, "sculpts", None) else None)
-    model = build_castle_model(
-        spec["partition"], castle, spec["hinge"], progress=progress,
-        inlays=spec.get("inlay", ()))
     host = None
     if sculpts:
         # The bake is the build's last step (build.py does the same when
@@ -180,7 +432,7 @@ def _build_castle_mesh(spec, progress):
         from guildmodel.core.model.sculpt import bake
         if progress is not None:
             progress("Embossing", 0.92)
-        host = to_trimesh(model)
+        host = kept.trimesh()
         model = drop_degenerate(bake(model, list(sculpts)))
     if progress is not None:
         progress("Edges", 0.97)

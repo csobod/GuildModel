@@ -26,7 +26,7 @@ class EmbossingGroup(QWidget):
     TIP = ("Your own meshes, embossed or debossed. Drop an .stl on the model in "
             "the 3D view, or add one here. GuildModel repairs it, finds its flat "
             "back and seats it on the part under the cursor; Move on the part "
-            "drags it over the surface. Emboss adds the relief standing out; "
+            "drags it over the face Snap to names. Emboss adds the relief standing out; "
             "Deboss turns it over and imprints it. A mesh on the back is machined "
             "by the posterior program, one on the front by the anterior program "
             "of a two-sided job.")
@@ -77,13 +77,15 @@ class EmbossingGroup(QWidget):
             self.sc_face.setToolTip(
                 "Where the mesh's flat back sits. A deboss on the hinge face is cut "
                 "by the temple program; one on the outer face by the anterior setup "
-                "of a two-sided job; one on the edge is modeled only.")
+                "of a two-sided job; one on the edge is modeled only. Move on the "
+                "part keeps the mesh on this face.")
         else:
             self.sc_face.addItems(["Posterior (back)", "Anterior (front)", "Rim (outline wall)"])
             self.sc_face.setToolTip(
                 "Where the mesh's flat back sits. A mesh on the back is cut by the "
                 "posterior program; one on the front by the anterior program of a "
-                "two-sided job; one on the rim is modeled only.")
+                "two-sided job; one on the rim is modeled only. Move on the part "
+                "keeps the mesh on this face.")
         form.addRow("Snap to:", self.sc_face)
         self.sc_op = QComboBox()
         self.sc_op.addItems(["Emboss (add)", "Deboss (cut)"])
@@ -138,10 +140,11 @@ class EmbossingGroup(QWidget):
         self.sc_handle = QPushButton("Move on the part")
         self.sc_handle.setCheckable(True)
         self.sc_handle.setToolTip(
-            "Drag the mesh over the part in the 3D view: it slides on the "
-            "surface, its back seated to the surface under the cursor, and the "
-            "model rebuilds when you let go. Spin and Size stay yours; Sink is read "
-            "again from the surface there, never less than you set.")
+            "Drag the mesh over the part in the 3D view: it slides on the face "
+            "Snap to names, seen from either side, its back seated to the surface "
+            "under the cursor, and the model rebuilds when you let go. To move it "
+            "to another face, change Snap to. Spin and Size stay yours; Sink is "
+            "read again from the surface there, never less than you set.")
         self.sc_handle.toggled.connect(self._on_sculpt_handle_toggled)
         btns.addWidget(self.sc_handle)
         form.addRow("", btns)
@@ -205,14 +208,32 @@ class EmbossingGroup(QWidget):
         self._sculpt_loading = was
 
     def _refresh_sculpt_list(self) -> None:
-        row = self.sculpt_list.currentRow()
-        self.sculpt_list.blockSignals(True)
-        self.sculpt_list.clear()
-        for f in self._sculpts:
-            self.sculpt_list.addItem(self._sculpt_summary(f))
-        self.sculpt_list.blockSignals(False)
-        if self._sculpts:
-            self.sculpt_list.setCurrentRow(min(max(row, 0), len(self._sculpts) - 1))
+        """The list's lines from the records.
+
+        With as many lines as records, each line is rewritten where it
+        stands and the selection is left alone. Clearing the list and
+        selecting the row again, as this did at every change until
+        2026-12-05, told the panel the selection had moved: the fields were
+        loaded again under the maker's cursor and *Move on the part* was put
+        away after every move it made. A record added or removed still
+        builds the list again, and its callers load the row they land on.
+        """
+        n = len(self._sculpts)
+        if n and self.sculpt_list.count() == n and self.sculpt_list.currentRow() >= 0:
+            for i, f in enumerate(self._sculpts):
+                item = self.sculpt_list.item(i)
+                text = self._sculpt_summary(f)
+                if item.text() != text:
+                    item.setText(text)
+        else:
+            row = self.sculpt_list.currentRow()
+            self.sculpt_list.blockSignals(True)
+            self.sculpt_list.clear()
+            for f in self._sculpts:
+                self.sculpt_list.addItem(self._sculpt_summary(f))
+            self.sculpt_list.blockSignals(False)
+            if self._sculpts:
+                self.sculpt_list.setCurrentRow(min(max(row, 0), n - 1))
         self._sculpt_editor.setEnabled(bool(self._sculpts))
 
     def _release_handle(self) -> None:
@@ -230,21 +251,34 @@ class EmbossingGroup(QWidget):
         self._handle_row = None
         self.handle_requested.emit(self.sculpt_list.currentRow() if row is None else row, False)
 
-    def _on_sculpt_selected(self, row: int) -> None:
-        if not (0 <= row < len(self._sculpts)):
-            return
-        self._release_handle()
-        f = self._sculpts[row]
+    def _load_sculpt_fields(self, f: SculptFeature) -> None:
+        """Every field of the editor from the record, signals held. The drag
+        button is not one of them: it belongs to the row, not the record."""
+        was = self._sculpt_loading
         self._sculpt_loading = True
         self.sc_enabled.setChecked(f.enabled)
-        self.sc_label.setText(f.label)
+        if self.sc_label.text() != f.label:
+            self.sc_label.setText(f.label)        # not under a cursor that typed it
         face = f.mount.face if f.mount.face in self._SC_FACES else "posterior"
         self.sc_face.setCurrentIndex(self._SC_FACES.index(face))
         self.sc_op.setCurrentIndex(self._SC_OPS.index(f.op))
         self._load_sculpt_mount_fields(f)
         self.sc_mirror.setChecked(f.mirror)
+        self._sculpt_loading = was
+
+    def put_drag_away(self) -> None:
+        """*Move on the part* off, and the window told (a change of part)."""
+        self._release_handle()
+
+    def _on_sculpt_selected(self, row: int) -> None:
+        if not (0 <= row < len(self._sculpts)):
+            return
+        self._release_handle()
+        self._load_sculpt_fields(self._sculpts[row])
+        was = self._sculpt_loading
+        self._sculpt_loading = True
         self.sc_handle.setChecked(False)
-        self._sculpt_loading = False
+        self._sculpt_loading = was
 
     def _on_sculpt_edited(self, *_a) -> None:
         """The record's own fields: nothing about where it sits changes."""
@@ -376,7 +410,7 @@ class EmbossingGroup(QWidget):
         self._sculpts[row] = feature.model_copy()
         self._refresh_sculpt_list()
         if self.sculpt_list.currentRow() == row:
-            self._load_sculpt_mount_fields(feature)
+            self._load_sculpt_fields(feature)     # a drop on a wall changes the face too
 
     def set_sculpt_info(self, row: int, text: str) -> None:
         if self.sculpt_list.currentRow() == row:

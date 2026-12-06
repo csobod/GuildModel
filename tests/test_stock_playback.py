@@ -147,3 +147,131 @@ def test_the_block_is_closed():
     pts[:n, 2] = 1.0
     mesh2 = pv.PolyData(pts, faces).triangulate().clean()
     assert mesh2.volume == pytest.approx(1.0 * 3.5 * 2.0, rel=0.01)
+
+
+def _faces_by_unique_edges(footprint):
+    """`block_faces` as it was to 2026-12-06: the rim found by counting every
+    quad edge (`np.unique`), the reference the grid's rim is held to."""
+    fp = np.asarray(footprint, dtype=bool)
+    rows, cols = fp.shape
+    n = rows * cols
+    idx = np.arange(n).reshape(rows, cols)
+    c00, c01, c10, c11 = idx[:-1, :-1], idx[:-1, 1:], idx[1:, :-1], idx[1:, 1:]
+    ok = (fp[:-1, :-1] & fp[:-1, 1:] & fp[1:, :-1] & fp[1:, 1:]).ravel()
+    a, b, c, d = c00.ravel()[ok], c01.ravel()[ok], c11.ravel()[ok], c10.ravel()[ok]
+    four = np.full(a.shape, 4)
+    edges = np.vstack([np.column_stack([a, b]), np.column_stack([b, c]),
+                       np.column_stack([c, d]), np.column_stack([d, a])])
+    key = np.sort(edges, axis=1)
+    _, first, counts = np.unique(key[:, 0].astype(np.int64) * n + key[:, 1],
+                                 return_index=True, return_counts=True)
+    rim = edges[first[counts == 1]]
+    walls = np.column_stack([np.full(len(rim), 4), rim[:, 0], rim[:, 0] + n,
+                             rim[:, 1] + n, rim[:, 1]]) if len(rim) else np.zeros((0, 5), int)
+    return np.vstack([np.column_stack([four, a, b, c, d]),
+                      np.column_stack([four, a + n, d + n, c + n, b + n]), walls])
+
+
+def test_the_block_faces_are_the_faces_they_were_and_quicker():
+    """C8 of the 2026-12-05 hunt: `block_faces` found the rim by counting
+    every quad edge, 98 ms of a front's landing. The rim is read off the
+    grid of quads instead: the same faces, each wall the same way round."""
+    import time
+    rng = np.random.default_rng(7)
+    for _ in range(150):
+        r, c = rng.integers(2, 25, 2)
+        fp = rng.random((r, c)) < rng.random()
+        got = sorted(map(tuple, block_faces(fp).reshape(-1, 5)))
+        assert got == sorted(map(tuple, _faces_by_unique_edges(fp)))
+    yy, xx = np.mgrid[0:467, 0:1133]                         # a front's grid
+    fp = ((yy - 233) ** 2 / 220 ** 2 + (xx - 566) ** 2 / 560 ** 2) < 1
+
+    def best(f):
+        out = 1e9
+        for _ in range(3):
+            t = time.perf_counter()
+            f(fp)
+            out = min(out, time.perf_counter() - t)
+        return out
+    assert best(block_faces) < 0.5 * best(_faces_by_unique_edges)
+
+
+def test_the_finished_solid_is_prepared_with_the_plan():
+    """C8 of the 2026-12-05 hunt: the viewer contoured the finished stock
+    on the window's thread as the simulation landed, 502 ms of 841 on a
+    front, most of it the normals smooth shading computes. The plan's
+    worker contours it once, normals included; a plan with no undercut,
+    which shows no solid, is left without one."""
+    from guildmodel.core.stock.playback import prepare_rest_solid
+    from guildmodel.core.stock.surface import solid_surface
+    stock = DexelStock.from_box(-5, -5, 5, 5, 0.0, 6.0, 0.25)
+    run = Run("Lens Groove", "groove_drageoir", True, 300.0, [(0, 0, 2.0, 0), (0.5, 0, 2.0, 0)])
+    plan = build_stock_plan([(run, GROOVE)], stock, keyframes=2)
+    floor_to(plan, plan.n_positions // 2)                    # a worker left it mid-cut
+    prepare_rest_solid(plan)
+    surf = plan.rest_solid
+    assert surf is not None and surf.n_points > 0
+    assert surf.point_data.active_normals is not None
+    # it is the finished stock's, whatever the live stock's state was
+    floor_to(plan, plan.n_positions)
+    again = solid_surface(plan.stock)
+    assert surf.n_points == again.n_points and np.allclose(surf.bounds, again.bounds)
+    flat = build_stock_plan(_runs(), _stock(), keyframes=2)
+    assert not flat.has_undercut()
+    prepare_rest_solid(flat)
+    assert flat.rest_solid is None
+
+
+def test_the_solids_normals_are_vtks_and_leave_pythons_lock_free():
+    """The finished solid's normals are worked in numpy: VTK's are the
+    same, but VTK holds Python's lock while it works, so on a worker it
+    stopped the window all the same (225 ms of 225 on a test block; numpy
+    leaves the other thread a gap of 18 ms at most)."""
+    import threading
+    import time
+
+    from guildmodel.core.stock.surface import solid_surface, vertex_normals
+    stock = DexelStock.from_box(-6, -4, 6, 4, 0.0, 6.0, 0.05)
+    run = Run("Lens Groove", "groove_drageoir", True, 300.0, [(-3, 0, 2.0, 0), (3, 0, 2.0, 0)])
+    plan = build_stock_plan([(run, GROOVE)], stock, keyframes=2)
+    surf = solid_surface(plan.stock)
+    assert surf is not None and surf.is_all_triangles
+    vtk = surf.compute_normals(cell_normals=False, split_vertices=False).point_data["Normals"]
+    assert np.abs(surf.point_data["Normals"] - vtk).max() < 1e-5
+    # the lock: a thread working the normals leaves this one running
+    tri = surf.faces.reshape(-1, 4)[:, 1:]
+    pts = np.tile(surf.points, (8, 1))
+    tris = np.vstack([tri + k * surf.n_points for k in range(8)])
+    took = {}
+
+    def work():
+        t = time.perf_counter()
+        vertex_normals(pts, tris)
+        took["s"] = time.perf_counter() - t
+    th = threading.Thread(target=work)
+    gaps, last = [], time.perf_counter()
+    th.start()
+    while th.is_alive():
+        now = time.perf_counter()
+        gaps.append(now - last)
+        last = now
+        time.sleep(0.001)
+    th.join()
+    assert max(gaps) < max(0.5 * took["s"], 0.03)
+
+
+def test_a_volume_too_large_to_contour_is_refused_before_it_is_built(monkeypatch):
+    """The bed's stock is too large to contour at its grid's pitch, and
+    `occupancy_grid` said so only after building the whole volume: 338 ms on
+    the window as Simulate Bed landed, and as much again on its worker, for
+    a solid never drawn. The size is known from the stock's Z range first."""
+    stock = DexelStock.from_box(-5, -5, 5, 5, 0.0, 6.0, 0.25)
+    built = []
+    real = DexelStock.to_volume
+    monkeypatch.setattr(DexelStock, "to_volume",
+                        lambda self, *a, **k: built.append(1) or real(self, *a, **k))
+    occ, _, _ = occupancy_grid(stock, 0.25)
+    assert built and occ.size == stock.volume_cells(0.25)
+    built.clear()
+    assert occupancy_grid(stock, 0.25, max_cells=occ.size - 1) is None
+    assert built == []

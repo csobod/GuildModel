@@ -412,6 +412,14 @@ def bed_program_key(placement_keys: list[str]) -> str:
 
 # ------------------------------------------------------------------ the nest, from placements
 
+def saved_placement(part: BedPart, nest, zone_ids):
+    """`part`'s saved placement in `nest`, or None when it has none or its
+    zone is not among `zone_ids`: the parts `nest_from_placements` places,
+    and the ones a bed program's rapid height has to clear before it runs."""
+    pl = nest.get(part.component_id) if part.component_id else None
+    return None if pl is None or pl.zone_id not in zone_ids else pl
+
+
 def nest_from_placements(parts: list[BedPart], nest, worktable) -> BedNest:
     """`BedPlacement`s with machine-coordinate ops from saved placements (M20).
 
@@ -424,8 +432,8 @@ def nest_from_placements(parts: list[BedPart], nest, worktable) -> BedNest:
     placements: list[BedPlacement] = []
     unplaced: list[BedPart] = []
     for part in parts:
-        pl = nest.get(part.component_id) if part.component_id else None
-        if pl is None or pl.zone_id not in zone_ids:
+        pl = saved_placement(part, nest, zone_ids)
+        if pl is None:
             unplaced.append(part)
             continue
         placements.append(BedPlacement(

@@ -214,6 +214,10 @@ def test_cancel_reaches_a_running_build_and_nothing_stale_lands(tmp_path, monkey
     workers = []
     win._start_mesh_build(show_progress=False)
     workers.append(id(win._mesh_worker))
+    # a real change: since 2026-12-05 a build of the state already built is
+    # not run again (`_already_built`), so asking twice for one state owes
+    # nothing once the first has landed
+    win._prefs["preview_resolution_mm"] = 0.45
     win._start_mesh_build(show_progress=False)
     assert win._rebuild_pending
     def track():
@@ -224,6 +228,7 @@ def test_cancel_reaches_a_running_build_and_nothing_stale_lands(tmp_path, monkey
     assert _pump(app, lambda: not win._mesh_thread.isRunning() and not win._rebuild_pending, 120)
 
     # A build for a design that has since been closed is dropped.
+    win._prefs["preview_resolution_mm"] = 0.5     # a state not yet built
     win._start_mesh_build(show_progress=False)
     assert win._mesh_thread.isRunning()
     win._load_model(_gabriel(tmp_path, "other.gdraw"))

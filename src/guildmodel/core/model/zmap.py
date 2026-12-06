@@ -92,15 +92,13 @@ def _triangles(partition: CastlePartition, castle: CastleParams, hinges,
                inlays=(), sculpt_sources=None, fmap=None):
     from .build import build_castle_model
     from .kernel import to_trimesh
-    from .sculpt import placed_sculpts
 
     # The sculpts (M22) ride on the castle's records; a build handed a castle
     # with none (the unfeatured one the band is found against) bakes none.
-    sculpts = None
-    if sculpt_sources and getattr(castle, "sculpts", None):
-        sculpts = placed_sculpts(castle.resolved_sculpts(), sculpt_sources)
+    # Placed by the build at the bake, so a kept base and a new one list the
+    # same triangles (`build_castle_model`).
     model = build_castle_model(partition, castle, list(hinges), inlays=list(inlays),
-                               sculpts=sculpts)
+                               sculpt_sources=sculpt_sources or None)
     if fmap is not None:
         # The pre-formed blank's target is the formed model (M25): the flat
         # castle through the forming map, as the viewer and the export form it.

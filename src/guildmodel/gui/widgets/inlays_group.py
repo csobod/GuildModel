@@ -267,9 +267,16 @@ class InlaysGroup(QWidget):
         if self._features:
             self._on_selected(self.rows.currentRow())
 
-    def set_tool_names(self, names: list[str]) -> None:
-        """Repopulate the tool combo from an edited library, keeping the choice."""
+    def set_tool_names(self, names: list[str], renamed: dict | None = None) -> None:
+        """Repopulate the tool combo from an edited library, keeping the
+        choice; a seat naming a tool whose id changed (`renamed`, old id to
+        new) follows it."""
+        if renamed:
+            self._features = [
+                f.model_copy(update={"tool": renamed[f.tool]}) if f.tool in renamed else f
+                for f in self._features]
         current = self.tool.currentText()
+        current = (renamed or {}).get(current, current)
         self.tool.blockSignals(True)
         self.tool.clear()
         self.tool.addItem(_NO_TOOL)

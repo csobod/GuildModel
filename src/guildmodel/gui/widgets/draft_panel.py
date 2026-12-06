@@ -1,5 +1,6 @@
 """The Draft panel (2.3): the targets the temples hang at, the hinge the
-view fills in, the temples' tip bend, and the way to the blueprint.
+view fills in, the temples' tip bend, marriage (2.3.2), and the way to the
+blueprint.
 
 A plain child frame under the 3D viewport, in the Forming panel's idiom:
 thin, non-modal, open while View ▸ Draft is on. It turns controls into a
@@ -11,8 +12,8 @@ temples, and says when something moved; what the numbers mean lives in
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QSizePolicy, QComboBox, QDoubleSpinBox, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QPushButton, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QSizePolicy, QComboBox, QDoubleSpinBox, QFrame,
+                               QGridLayout, QHBoxLayout, QLabel, QPushButton, QWidget)
 
 from guildmodel.core.project.schema import (BARREL_COUNTS, HINGE_KIND_LABELS,
                                             SCREW_THREADS, DraftHinge,
@@ -182,7 +183,43 @@ class DraftPanel(QFrame):
         bl.addWidget(self.bend_readout, 1)
         grid.addWidget(bend_row, 2, 1, 1, 6)
 
-        # ---- row 3: the checks and the blueprint
+        # ---- row 3: marriage
+        grid.addWidget(QLabel("Marriage"), 3, 0)
+        marriage_row = QWidget()
+        ml = QHBoxLayout(marriage_row)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.setSpacing(6)
+        self.marriage = QCheckBox("Trim the endpieces to the temples")
+        self.marriage.setToolTip(
+            "Marriage: the hand step after forming and assembly, shown here and\n"
+            "on the blueprint. Each temple's outer face and its top and bottom\n"
+            "edges are carried forward through the endpiece, and what stands\n"
+            "proud of them is brought flush and faired back into the outline.\n"
+            "The cut follows the temple, not the blank, so no program makes it;\n"
+            "the parts are cut as drawn, and this is the frame finished.")
+        ml.addWidget(self.marriage)
+        ml.addWidget(QLabel("Trim up to"))
+        self.marriage_limit = _spin(3.0, 0.5, 8.0, 0.5, 1, " mm")
+        self.marriage_limit.setToolTip(
+            "A file's worth. Where the endpiece stands proud of the temple by\n"
+            "this or less at the joint, that edge is married. Where it stands\n"
+            "prouder, the step is taken as the design's (a brow line carried\n"
+            "past a lower temple) and that edge is left as drawn.")
+        ml.addWidget(self.marriage_limit)
+        self.marriage_readout = QLabel("")
+        self.marriage_readout.setObjectName("mutedSmallLabel")
+        self.marriage_readout.setWordWrap(True)
+        self.marriage_readout.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                            QSizePolicy.Policy.Preferred)
+        self.marriage_readout.setMinimumWidth(120)
+        self.marriage_readout.setToolTip(
+            "Per side, what each of the temple's three planes takes off the\n"
+            "endpiece at the joint, in mm. 'left' is a step over the limit;\n"
+            "'temple proud' is a step only the temple can be filed to close.")
+        ml.addWidget(self.marriage_readout, 1)
+        grid.addWidget(marriage_row, 3, 1, 1, 6)
+
+        # ---- row 4: the checks and the blueprint
         tail = QWidget()
         row = QHBoxLayout(tail)
         row.setContentsMargins(0, 0, 0, 0)
@@ -204,7 +241,7 @@ class DraftPanel(QFrame):
             "the 1:1 alignment template on sheet 2, as PDF, SVG or DXF, or printed.")
         self.blueprint_btn.clicked.connect(self.blueprint_requested)
         row.addWidget(self.blueprint_btn)
-        grid.addWidget(tail, 3, 0, 1, 7)
+        grid.addWidget(tail, 4, 0, 1, 7)
         grid.setColumnStretch(1, 2)
         grid.setColumnStretch(4, 2)
 
@@ -218,6 +255,9 @@ class DraftPanel(QFrame):
         self.stop.valueChanged.connect(self._on_settled)
         self.inset.valueChanged.connect(self._on_settled)
         self.butt_gap.valueChanged.connect(self._on_settled)
+        self.marriage.toggled.connect(self._on_marriage_toggled)
+        self.marriage_limit.valueChanged.connect(self._on_settled)
+        self.marriage_limit.setEnabled(False)
         for w in (self.bend_length, self.bend_angle, self.bend_radius, self.bend_inward):
             w.valueChanged.connect(self._on_bend)
 
@@ -230,6 +270,12 @@ class DraftPanel(QFrame):
     def _on_sliding(self, *_a) -> None:
         if not self._applying:
             self.sliding.emit()
+
+    def _on_marriage_toggled(self, on: bool) -> None:
+        self.marriage_limit.setEnabled(bool(on))
+        if not on:
+            self.marriage_readout.setText("")
+        self._on_settled()
 
     def _on_bend(self, *_a) -> None:
         if not self._applying:
@@ -253,6 +299,8 @@ class DraftPanel(QFrame):
             "axis_offset_mm": float(self.butt_gap.value()),
         })
         return base.model_copy(update={"splay_deg": float(self.splay.value()),
+                                       "marriage": self.marriage.isChecked(),
+                                       "marriage_limit_mm": float(self.marriage_limit.value()),
                                        "hinge": DraftHinge.model_validate(hinge.model_dump())})
 
     def tip_bend(self, base: TipBendParams | None = None) -> TipBendParams:
@@ -272,7 +320,8 @@ class DraftPanel(QFrame):
         try:
             widgets = (self.side, self.splay, self.kind, self.barrels, self.screw,
                        self.slant, self.stop, self.inset, self.butt_gap, self.bend_length,
-                       self.bend_angle, self.bend_radius, self.bend_inward)
+                       self.bend_angle, self.bend_radius, self.bend_inward,
+                       self.marriage, self.marriage_limit)
             for w in widgets:
                 w.blockSignals(True)
             self.side.setValue(float(side_target))
@@ -287,6 +336,9 @@ class DraftPanel(QFrame):
             self.stop.setValue(float(draft.hinge.open_deg))
             self.inset.setValue(float(draft.hinge.temple_inset_mm))
             self.butt_gap.setValue(float(draft.hinge.axis_offset_mm))
+            self.marriage.setChecked(bool(draft.marriage))
+            self.marriage_limit.setValue(float(draft.marriage_limit_mm))
+            self.marriage_limit.setEnabled(bool(draft.marriage))
             if tip_bend is not None:
                 self.bend_length.setValue(float(tip_bend.length_to_bend_mm))
                 self.bend_angle.setValue(float(tip_bend.drop_angle_deg))
@@ -300,6 +352,14 @@ class DraftPanel(QFrame):
     def set_readouts(self, asm) -> None:
         """What the assembly says: the hinge-alone angles and the butt cuts
         per side, the bend, and the checks."""
+        marriage = getattr(asm, "marriage", None) if asm is not None else None
+        failed = asm is not None and any(n.startswith("Marriage could not be drawn")
+                                         for n in getattr(asm, "notes", ()))
+        self.marriage_readout.setText(
+            " · ".join(marriage.lines()) if marriage is not None
+            else "" if asm is None or not asm.draft.marriage
+            else "could not be drawn; see the notes" if failed
+            else "no temple hung")
         if asm is None:
             self.side_readout.setText("")
             self.splay_readout.setText("")

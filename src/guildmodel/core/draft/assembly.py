@@ -24,6 +24,9 @@ What the view asserts, so the maker can disagree with any of it:
   own tilt and turn at the pocket, the hinge's slant and stop) is reported
   beside them, and the butt is cut where the temple meets the endpiece's
   back face: the panto and splay cut into the butt are the difference.
+* With `DraftParams.marriage` on, the endpieces are trimmed to the temples
+  as hung (`draft.marriage`): the hand step after assembly, shown, never
+  cut.
 * The temple bends as a bar: the drop from the drawing's tip bend and the
   inward angle (`TipBendParams.inward_angle_deg`, seen from above) are
   composed along the core (`tipbend.TempleBend3D`). The curl a bent drop
@@ -325,16 +328,28 @@ class DraftAssembly:
     # polylines, world), when the front came with its built mesh.
     front_mesh: object = None
     front_edges: list = field(default_factory=list)
+    # The endpieces trimmed to the temples (`draft.marriage`), when the
+    # draft asks for it: the mesh, the edges and the rings above are then
+    # the married front's, and `form` gives married points.
+    marriage: object = None
+    married_vertices: object = None     # per mesh vertex: the trim moves it, or its neighbor
     _temple_meshes: list | None = field(default=None, repr=False)
     _depth_views: dict = field(default_factory=dict, repr=False)
 
-    def form(self, pts) -> np.ndarray:
+    def formed(self, pts) -> np.ndarray:
         """Flat (N, 3) -> formed, the neutral surface applied around the map
-        (`forming.neutral_map`)."""
+        (`forming.neutral_map`): the front as it leaves the press."""
         P = np.asarray(pts, dtype=np.float64)
         if len(P) == 0:
             return P.reshape(0, 3)
         return neutral_map(self.fmap, self.forming, self.thickness_mm)(P)
+
+    def form(self, pts) -> np.ndarray:
+        """Flat (N, 3) -> the frame as drawn: formed, and married once the
+        assembly is."""
+        if self.marriage is not None:
+            return self.marriage.apply(pts)
+        return self.formed(pts)
 
     @property
     def right(self) -> SideResult | None:
@@ -393,6 +408,15 @@ class DraftAssembly:
         s1, s2 = n[adj[:, 0]] @ d, n[adj[:, 1]] @ d
         on = (s1 * s2) < 0
         edges = np.asarray(m.face_adjacency_edges)[on]
+        if self.married_vertices is not None and len(edges):
+            # where the trim moved the front, its boundary is the
+            # outline's own two edges, which are drawn as edges; the filed
+            # faces and the walls faired into them are seen near edge-on,
+            # and their facets turn to and from the viewer in strokes that
+            # are not the silhouette of anything. Only there: the rest of
+            # a joint, and a joint that married nothing, draw whole
+            joint = np.asarray(self.married_vertices, dtype=bool)
+            edges = edges[~(joint[edges[:, 0]] | joint[edges[:, 1]])]
         V = np.asarray(m.vertices)
         return chain_segments(V[edges])
 
@@ -613,6 +637,15 @@ def build_assembly(front: FrontInput, temples: list, draft: DraftParams,
                         posterior_rings=[], lens_rings=[], terrace_rings=[],
                         pocket_rings=[], checks=[], notes=[])
     form = asm.form
+    fm = nmap = None
+    # the rings as drawn, flat, beside the formed ones: marriage reads them
+    flat: dict = {"outline": [], "posterior": [], "terrace": [], "terrace_pairs": [],
+                  "zone_edges": []}
+
+    def _flat(xy, z) -> np.ndarray:
+        xy = np.asarray(xy, dtype=np.float64)
+        return np.column_stack([xy, np.full(len(xy), float(z))])
+
     if front.mesh is not None:
         # the built front formed, closed, with its creases as edges: what
         # the views draw when they can
@@ -628,6 +661,7 @@ def build_assembly(front: FrontInput, temples: list, draft: DraftParams,
                              "they are composed from the drawing's curves.")
             asm.front_mesh = None
             asm.front_edges = []
+            fm = None
 
     # the front's rings
     zones = getattr(castle, "zones", None)
@@ -635,8 +669,10 @@ def build_assembly(front: FrontInput, temples: list, draft: DraftParams,
     endpiece_z = float(getattr(zones, "endpiece_mm", 5.5)) if zones is not None else thickness
     for body in _bodies(front.outline):
         ring = _ring_xy(body)
-        asm.outline_rings.append(form(np.column_stack([ring, np.zeros(len(ring))])))
-        asm.posterior_rings.append(form(np.column_stack([ring, np.full(len(ring), rim_z)])))
+        flat["outline"].append(_flat(ring, 0.0))
+        flat["posterior"].append(_flat(ring, rim_z))
+        asm.outline_rings.append(form(flat["outline"][-1]))
+        asm.posterior_rings.append(form(flat["posterior"][-1]))
     for lens in (front.lens_od, front.lens_os):
         if lens is not None and not lens.is_empty:
             ring = _ring_xy(lens)
@@ -655,7 +691,8 @@ def build_assembly(front: FrontInput, temples: list, draft: DraftParams,
                 if g.is_empty or g.geom_type != "LineString" or len(g.coords) < 2:
                     continue
                 pts = np.asarray(g.coords, dtype=np.float64)
-                asm.zone_edges.append(form(np.column_stack([pts, np.full(len(pts), rim_z)])))
+                flat["zone_edges"].append(_flat(pts, rim_z))
+                asm.zone_edges.append(form(flat["zone_edges"][-1]))
         for z in getattr(part, "zones", []):
             try:
                 h = zones.for_kind(z.kind)
@@ -663,12 +700,11 @@ def build_assembly(front: FrontInput, temples: list, draft: DraftParams,
                 continue
             for body in _bodies(z.polygon):
                 ring = _ring_xy(body)
-                asm.terrace_rings.append(
-                    (z.name, form(np.column_stack([ring, np.full(len(ring), h)]))))
+                flat["terrace"].append((z.name, _flat(ring, h)))
+                asm.terrace_rings.append((z.name, form(flat["terrace"][-1][1])))
                 if h > rim_z + 1e-6:
-                    asm.terrace_pairs.append(
-                        (form(np.column_stack([ring, np.full(len(ring), rim_z)])),
-                         form(np.column_stack([ring, np.full(len(ring), h)]))))
+                    flat["terrace_pairs"].append((_flat(ring, rim_z), _flat(ring, h)))
+                    asm.terrace_pairs.append(tuple(form(r) for r in flat["terrace_pairs"][-1]))
 
     # the pockets and their floors
     heights = None
@@ -795,6 +831,23 @@ def build_assembly(front: FrontInput, temples: list, draft: DraftParams,
             axis_flat=axis_flat, face_z_flat=z_post)
 
     asm.checks = _checks(asm, endpiece_z, depth_f)
+    if draft.marriage:
+        # last: the hinge axes, the temples and the checks are the frame's
+        # as formed; marriage trims the endpieces to the temples as hung
+        from .marriage import marry
+        kept = (asm.front_mesh, asm.front_edges, asm.outline_rings, asm.posterior_rings,
+                asm.terrace_rings, asm.terrace_pairs, asm.zone_edges)
+        try:
+            marry(asm, flat, draft.marriage_limit_mm, forming_mesh=fm, fmap=nmap)
+        except Exception as exc:                                  # noqa: BLE001
+            # marriage is a way of drawing the frame; it never costs the
+            # frame its drawing. The assembly stands as formed, and says so.
+            (asm.front_mesh, asm.front_edges, asm.outline_rings, asm.posterior_rings,
+             asm.terrace_rings, asm.terrace_pairs, asm.zone_edges) = kept
+            asm.marriage = None
+            asm.married_vertices = None
+            asm._depth_views.clear()
+            asm.notes.append(f"Marriage could not be drawn ({exc}); the frame is shown as formed.")
     return asm
 
 

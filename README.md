@@ -25,7 +25,18 @@ will be after the press and the bench, the press dies that form it, and a
 Draft view that assembles the formed frame with its temples and writes the
 dimensioned blueprint.
 
-> **New in v2.3.2 — the blueprint, laid out.** The views are centered on the
+> **New in v2.3.2 — marriage, and the blueprint laid out.** **Marriage** on the
+> Draft panel shows the frame as it is finished by hand: each endpiece
+> trimmed to its temple's outer face, top and bottom and faired back into the
+> outline, in the assembled 3D model and in the blueprint's dimensioned
+> views; no program cuts it. **A tool you add can be given its Id,** the name
+> every tool list shows, and the open project and older projects follow a
+> rename. **Embossing answers:** a change to a mesh no longer rebuilds the
+> frame under it, a dense mesh is simplified at the size it is placed at, a
+> large file is read under a progress dialog, and the part stays on screen
+> while it rebuilds. **Generate, Simulate and the worktable share one relief
+> of the front,** so a Simulate after Generate takes a third of the time, and
+> a blueprint is made five times faster. The views are centered on the
 > page and spaced evenly, and with the hinge detail and the notes off, legal
 > paper holds them at 1:1. The titles are larger, flush left and read TOP,
 > FRONT and SIDE. Sheet 2 adds a light dotted outline of the frame before

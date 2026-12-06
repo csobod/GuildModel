@@ -27,8 +27,8 @@ from .dexel import DexelSnapshot, DexelStock
 from .program import Run, poses_for_run, spacing_for
 from .tools import Footprint, ToolShape
 
-__all__ = ["SetupsPlan", "StockPlan", "build_stock_plan", "floor_to", "stamp_forward",
-           "steps_to_runs"]
+__all__ = ["SetupsPlan", "StockPlan", "build_stock_plan", "floor_to",
+           "prepare_rest_solid", "stamp_forward", "steps_to_runs"]
 
 #: Where the machine rapids, mm/min, when the program does not say.
 RAPID_MMPM = 3000.0
@@ -58,6 +58,9 @@ class StockPlan:
     hold_down_height_mm: float = 0.0
     cursor: int = 0                                  # how far `stock` is carved
     z_bottom: float = 0.0                            # the block's underside, for a column cut through
+    #: The finished stock as a surface, made by `prepare_rest_solid` off the
+    #: window's thread; None when not made, or when there is no undercut.
+    rest_solid: object = field(default=None, repr=False)
 
     # --- the RemovalPlan interface the viewer and the collision check read
 
@@ -213,6 +216,28 @@ def floor_to(plan: StockPlan, target: float) -> np.ndarray:
     return plan.stock.top(empty=plan.z_bottom).z
 
 
+def prepare_rest_solid(plan) -> None:
+    """Contour the finished stock once, for the viewer's rest state, and keep
+    it on the plan as `rest_solid`: the simulation's worker calls this so the
+    window does not. C8 of the 2026-12-05 efficiency hunt: the viewer did it
+    as the simulation landed, 502 ms of an 841 ms landing on a front. A plan
+    whose cut leaves no undercut shows no solid and is left without one.
+
+    The surface is the last setup's finished stock whatever state the live
+    stock was left in: it is put back to its exact last keyframe first, as
+    the viewer would find it at rest."""
+    plan.rest_solid = None
+    if not getattr(plan, "has_undercut", lambda: False)():
+        return
+    last = plan.plans[-1] if getattr(plan, "is_setups", False) else plan
+    if not getattr(last, "keyframes", None):
+        return
+    from .surface import solid_surface
+    last.stock.restore(last.keyframes[-1][1])
+    last.cursor = last.n_positions
+    plan.rest_solid = solid_surface(last.stock)
+
+
 @dataclass
 class SetupsPlan:
     """Setups' timelines as one (2.0): the anterior cut first, the flip, then
@@ -229,6 +254,7 @@ class SetupsPlan:
     flips: list = field(default_factory=list)
     cursor: int = 0
     active: int = 0
+    rest_solid: object = field(default=None, repr=False)   # see `StockPlan.rest_solid`
 
     is_setups = True
 

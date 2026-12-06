@@ -729,6 +729,49 @@ def test_a_bed_zeroed_off_its_lower_left_simulates_where_it_cuts(tmp_path, monke
 
 
 @pytest.mark.gui
+def test_the_bed_program_is_posted_off_the_windows_thread(tmp_path, monkeypatch):
+    """The efficiency hunt of 2026-12-05, C10: `_finish_bed_generate` posted
+    the bed program on the window's thread, 370 ms for a 295 KB program with
+    the window dead. It is posted on a worker behind the progress dialog, and
+    the program, the sheet and the log are what they were."""
+    import threading
+
+    from guildmodel.core.cam import bed_post
+    win = _window(monkeypatch, tmp_path)
+    win._load_model(_make_gdraw(tmp_path / "m.gdraw"))
+    _bed_up(win)
+    ws = _by_kind(win._workspaces)
+    win._set_part_on_bed(ws[ComponentKind.FRAME_FRONT], False)
+    win._worktable.hold_down_height_mm = 1.0                 # under every part's stock
+    win._on_nest_components()
+    win._on_generate_worktable_nest(sync=True)               # the parts' ops, inline
+    inline = win._wt_programs["worktable.nc"]
+    # The rapid height clears the placed parts' stock, not the hold-downs
+    # alone: worked out before the nest was on the window, it found no part
+    # placed and posted 13 mm over a 10 mm front (found by the release check).
+    import re
+    cam = win.params.cam_params()
+    z0 = float(re.search(r"^G0 Z([-\d.]+)", inline, re.M).group(1))
+    tops = [t for t in (win._stock_top_for_kind(pl.kind) for pl in win._bed_placements())
+            if t is not None]
+    assert tops and z0 >= max(tops) + cam.safe_z_clearance_mm - 1e-6
+    assert z0 == pytest.approx(win._bed_safe_z(cam))
+    seen = []
+    real = bed_post.post_bed
+    monkeypatch.setattr(bed_post, "post_bed",
+                        lambda *a, **k: (seen.append(threading.current_thread()), real(*a, **k))[1])
+    win._wt_programs = {}
+    win.log.clear()
+    win._on_generate_worktable_nest()                         # nothing to rebuild: the post alone
+    assert seen and seen[0] is not threading.main_thread()
+    assert win._wt_programs["worktable.nc"] == inline
+    assert win._wt_setup["component"] == "worktable" and win._bed_program_state()[0] == "placed"
+    log = win.log.toPlainText()
+    assert "[gcode] Worktable: " in log and "Estimated cut time" in log
+    assert log.index("[gcode] Worktable: ") < log.index("worktable.nc generated")
+
+
+@pytest.mark.gui
 def test_the_stepcraft_profile_posts_the_bed_in_uccnc_words(tmp_path, monkeypatch):
     """2.3.1: STEPCRAFT (UCCNC, tool changer) in the Machine list posts the bed
     program in UCCNC's words, each tool called by its own pocket; with a tool

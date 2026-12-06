@@ -488,15 +488,36 @@ _VIEW_DIRS = {"plan": np.array([0.0, 1.0, 0.0]), "front": np.array([0.0, 0.0, -1
 
 
 def _draw_solid(view: View, asm: DraftAssembly, key: str, proj3, *, pockets_dashed: bool = True,
-                temples: bool = True) -> bool:
+                temples: bool = True, drawn: dict | None = None) -> bool:
     """The formed solid's edges in a view, hidden lines removed: the
     front's creases and its silhouette from that direction, the temples'
     rings, every run tested against the scene's depth; the pockets' hidden
     runs dashed. False when the front came without its mesh, and the view
-    composes its curves instead."""
+    composes its curves instead.
+
+    The strokes are in view millimeters and nothing in them depends on the
+    scale the view is drawn at; only the dimensions and the center marks
+    are sized for the paper. So `drawn`, one blueprint's store
+    (`compose_sheets`), keeps them the first time a view asks, and every
+    later scale tried and the template's views take copies. Drawn afresh at
+    each of seven scales, the views were 86 % of a blueprint."""
     if not asm.has_solid:
         return False
+    memo = (id(asm), key, bool(pockets_dashed), bool(temples))
+    strokes = drawn.get(memo) if drawn is not None else None
+    if strokes is None:
+        strokes = _solid_strokes(asm, key, proj3, pockets_dashed, temples)
+        if drawn is not None:
+            drawn[memo] = strokes
+    view.strokes.extend(Stroke(list(s.pts), s.style, s.closed) for s in strokes)
+    return True
+
+
+def _solid_strokes(asm: DraftAssembly, key: str, proj3, pockets_dashed: bool,
+                   temples: bool) -> list:
+    """What `_draw_solid` draws, worked out: the strokes, in order."""
     from .hidden import split_by_visibility
+    view = View(key, "")
     proj = _flat(proj3)
     dv = asm.depth_view(key, proj3)
     edges = list(asm.front_edges) + asm.silhouette_edges(_VIEW_DIRS[key.split(":")[0]])
@@ -527,7 +548,23 @@ def _draw_solid(view: View, asm: DraftAssembly, key: str, proj3, *, pockets_dash
                 if pockets_dashed:
                     for run in hidden:
                         view.add(proj(run), "hidden")
-    return True
+    return view.strokes
+
+
+def _silhouette(asm: DraftAssembly, proj, axis: str, which: tuple,
+                drawn: dict | None = None) -> list:
+    """`front_silhouette` for a view, kept in one blueprint's store
+    (`drawn`) by the view's projection (`which`), as `_draw_solid` keeps
+    its strokes: it is the scene seen from a direction, at no scale, and
+    the plan's dimensions asked for it again at every scale tried. The
+    rings are shared; nobody writes into them."""
+    if drawn is None:
+        return front_silhouette(asm, proj, axis)
+    memo = (id(asm), "silhouette", which, axis)
+    rings = drawn.get(memo)
+    if rings is None:
+        rings = drawn[memo] = front_silhouette(asm, proj, axis)
+    return list(rings)
 
 
 def _add_rings(view: View, rings, proj, style: str) -> None:
@@ -547,13 +584,13 @@ def _folded_rings(asm: DraftAssembly) -> list:
 
 
 def _front_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
-                with_dims: bool = True, k: float = 1.0) -> View:
+                with_dims: bool = True, k: float = 1.0, drawn: dict | None = None) -> View:
     v = View("front", "FRONT")
     proj = _front_proj()
     pm = lambda mm: mm / k      # noqa: E731  paper mm -> view mm
     # the temples are left out of the front view: seen end-on they only
     # clutter the front, and the plan and the side view have them
-    if not _draw_solid(v, asm, "front", _front_proj3(), temples=False):
+    if not _draw_solid(v, asm, "front", _front_proj3(), temples=False, drawn=drawn):
         _add_rings(v, asm.outline_rings, proj, "visible")
         _add_rings(v, asm.lens_rings, proj, "visible")
         _add_rings(v, asm.pocket_rings, proj, "hidden")
@@ -585,7 +622,13 @@ def _front_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSetting
         top = y1 + pm(4.5)
     d = m.get("front_width")
     if d is not None and not settings.view_top:
-        linear_dim(v, (x0, y1), (x1, y1), (top - y1) + pm(7.0), tagged(d), along=(1.0, 0.0), k=k)
+        # between the points the width was read across (`measure`), as the
+        # plan view's: the view's bounds are the drawn silhouette at the
+        # hidden-line pitch and whatever else it holds (2026-12-06)
+        from .measure import front_width_points
+        pts_w = proj(front_width_points(asm))
+        xa, xb = (float(pts_w[:, 0].min()), float(pts_w[:, 0].max())) if len(pts_w) else (x0, x1)
+        linear_dim(v, (xa, y1), (xb, y1), (top - y1) + pm(7.0), tagged(d), along=(1.0, 0.0), k=k)
     # below: A under the OD lens, then the boxed-center distance
     bottom = y0
     d = m.get("a")
@@ -634,14 +677,16 @@ def _front_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSetting
 
 
 def _plan_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
-               with_dims: bool = True, targets: bool = False, k: float = 1.0) -> View:
+               with_dims: bool = True, targets: bool = False, k: float = 1.0,
+               drawn: dict | None = None) -> View:
     v = View("plan", "TOP")
     proj = _plan_proj(settings.projection)
     pm = lambda mm: mm / k      # noqa: E731
     up = -1.0 if settings.projection == "first" else 1.0     # the temples run this way
-    solid = _draw_solid(v, asm, f"plan:{settings.projection}", _plan_proj3(settings.projection))
+    solid = _draw_solid(v, asm, f"plan:{settings.projection}", _plan_proj3(settings.projection),
+                        drawn=drawn)
     if not solid:
-        for ring in front_silhouette(asm, proj, "x"):
+        for ring in _silhouette(asm, proj, "x", ("plan", settings.projection), drawn):
             v.add(ring, "visible", closed=True)
         _add_rings(v, asm.pocket_rings, proj, "hidden")
     for s in asm.ordered_sides():
@@ -674,7 +719,10 @@ def _plan_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings
     pts_front = np.concatenate([proj(r) for r in asm.outline_rings])
     d = m.get("front_width")
     if d is not None:
-        xa, xb = float(pts_front[:, 0].min()), float(pts_front[:, 0].max())
+        # between the points the width was read across (`measure`)
+        from .measure import front_width_points
+        pts_w = proj(front_width_points(asm))
+        xa, xb = float(pts_w[:, 0].min()), float(pts_w[:, 0].max())
         linear_dim(v, (xa, front_side), (xb, front_side), -up * pm(6.0),
                    tagged(d), along=(1.0, 0.0), k=k)
     d = m.get("frontal_width")
@@ -707,7 +755,8 @@ def _plan_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings
     if d is not None and R is not None:
         # across the slab at the endpiece: the silhouette's depth beside the axis
         a = proj(R.axis_point)[0]
-        pts = np.concatenate(front_silhouette(asm, proj, "x")) if asm.outline_rings else None
+        pts = (np.concatenate(_silhouette(asm, proj, "x", ("plan", settings.projection), drawn))
+               if asm.outline_rings else None)
         if pts is not None and len(pts):
             near = pts[np.abs(pts[:, 0] - (a[0] - np.sign(a[0]) * pm(3.0))) < pm(1.5)]
             if len(near) >= 2:
@@ -755,7 +804,7 @@ def _plan_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings
 
 
 def _side_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
-               with_dims: bool = True, k: float = 1.0) -> View:
+               with_dims: bool = True, k: float = 1.0, drawn: dict | None = None) -> View:
     near = asm.left if asm.left is not None else asm.right
     far = asm.right if near is asm.left else asm.left
     alpha = float(asm.forming.pantoscopic_tilt_deg)
@@ -763,8 +812,8 @@ def _side_view(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings
                                if near is not None else ""))
     proj = _side_proj(alpha)
     pm = lambda mm: mm / k      # noqa: E731
-    solid = _draw_solid(v, asm, f"side:{alpha:.3f}", _side_proj3(alpha))
-    side_sil = [] if solid else front_silhouette(asm, proj, "y")
+    solid = _draw_solid(v, asm, f"side:{alpha:.3f}", _side_proj3(alpha), drawn=drawn)
+    side_sil = [] if solid else _silhouette(asm, proj, "y", ("side", float(alpha).hex()), drawn)
     for ring in side_sil:
         v.add(ring, "visible", closed=True)
     if near is not None:
@@ -987,6 +1036,34 @@ def _title_block(sheet: Sheet, settings: BlueprintSettings, fields: dict,
     projection_symbol(sheet, x1 - 15.0, ymid + 4.8, settings.projection, 5.5)
 
 
+def _document_type(asm: DraftAssembly, settings: BlueprintSettings) -> str:
+    """The title block's document type. The shipped wording says what the
+    views show, so a married frame's says that too (a frame with
+    Marriage on and no plane married is not one); wording the maker typed
+    is the maker's."""
+    text = settings.document_type
+    if (asm.marriage is not None and asm.marriage.takes_anything
+            and text == BlueprintSettings().document_type):
+        text += " and marriage"
+    return text
+
+
+def _marriage_note(marriage) -> str:
+    """The note under TEMPLES AND BENCH: which of the temples' planes the
+    endpieces are filed to, and what was read at each joint. With nothing
+    a file's worth proud it says that, not that the frame is married."""
+    read = "; ".join(marriage.lines())
+    names = {"outer": "outer faces", "top": "tops", "bottom": "bottoms"}
+    planes = [names[k] for k in marriage.planes()]
+    if not planes:
+        return ("Marriage: nothing to file. No edge of an endpiece stands proud of its "
+                f"temple by {marriage.limit_mm:g} mm or less; the frame is drawn as "
+                "formed. At the joint: " + read)
+    listed = planes[0] if len(planes) == 1 else ", ".join(planes[:-1]) + " and " + planes[-1]
+    return ("Marriage, by hand after assembly: the endpieces filed flush with the "
+            f"temples' {listed} and faired into the outline, as drawn. At the joint: " + read)
+
+
 def _notes_views(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
                  material: str, width_mm: float = 74.0) -> tuple[View, View]:
     """The notes as two views of texts laid out in mm at scale 1: the text
@@ -1060,6 +1137,9 @@ def _notes_views(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettin
         if s_.temple is not None and s_.temple.bend_note:
             c.wrapped(f"Temple {s_.label}: tip bend out of range, drawn straight: "
                       f"{s_.temple.bend_note}", style="warning")
+    if asm.marriage is not None:
+        # the hand step the views already show: said, with what it takes
+        c.wrapped(_marriage_note(asm.marriage))
     side = asm.right or asm.left
     if side is not None:
         c.gap()
@@ -1104,14 +1184,14 @@ def _scale_text(k: float) -> str:
     return f"1:{round(1.0 / k, 2):g}"
 
 
-def _views_at(asm, m, settings, k: float, with_dims: bool) -> dict:
+def _views_at(asm, m, settings, k: float, with_dims: bool, drawn: dict | None = None) -> dict:
     views = {}
     if settings.view_top:
-        views["plan"] = _plan_view(asm, m, settings, with_dims, k=k)
+        views["plan"] = _plan_view(asm, m, settings, with_dims, k=k, drawn=drawn)
     if settings.view_front:
-        views["front"] = _front_view(asm, m, settings, with_dims, k)
+        views["front"] = _front_view(asm, m, settings, with_dims, k, drawn=drawn)
     if settings.view_side:
-        views["side"] = _side_view(asm, m, settings, with_dims, k)
+        views["side"] = _side_view(asm, m, settings, with_dims, k, drawn=drawn)
     return views
 
 
@@ -1248,15 +1328,18 @@ def _place_stack(sheet: Sheet, stack: _Stack, x0: float, y0: float, x1: float, y
     return y - gap
 
 
-def _fit_stack(asm, m, settings, avail_w: float, avail_h: float, pane_for=None) -> _Stack:
+def _fit_stack(asm, m, settings, avail_w: float, avail_h: float, pane_for=None,
+               drawn: dict | None = None) -> _Stack:
     """The largest standard scale the stacked, dimensioned views fit at, or
     the one requested. `pane_for`, given the views' width, says the pane
     they will land in (the notes column takes the rest), so the fit is
-    judged where they end up."""
+    judged where they end up. Each scale draws the views again, their
+    dimensions sized for it; what the solid shows of itself is drawn once
+    (`drawn`, `_draw_solid`)."""
     candidates = [settings.scale] if settings.scale > 0 else list(STANDARD_SCALES)
     stack = None
     for k in candidates:
-        views = _views_at(asm, m, settings, k, True)
+        views = _views_at(asm, m, settings, k, True, drawn)
         stack = _stack(views, k, settings.projection, avail_w)
         if stack.width > avail_w + 1e-9:
             continue
@@ -1274,7 +1357,8 @@ _COLUMN_MAX_MM = 100.0
 
 
 def compose_sheet1(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
-                   fields: dict, landscape: bool | None = None) -> Sheet:
+                   fields: dict, landscape: bool | None = None,
+                   drawn: dict | None = None) -> Sheet:
     hinge = _hinge_view(asm, 1.0) if settings.view_hinge else None
     column = settings.view_notes or hinge is not None
     if landscape is None:
@@ -1305,7 +1389,7 @@ def compose_sheet1(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSett
 
     # the views first, leaving the column its least when there is one
     stack = _fit_stack(asm, m, settings, inner_w - (_COLUMN_MIN_MM + 6.0 if column else 0.0),
-                       avail_h, views_pane)
+                       avail_h, views_pane, drawn)
     k = stack.k
     sheet.scale = k
     col_w = column_width(stack.width)
@@ -1446,7 +1530,7 @@ def _preform_caption(splays: dict, cut_off: bool) -> str:
 
 
 def compose_sheet2(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
-                   fields: dict) -> Sheet:
+                   fields: dict, drawn: dict | None = None) -> Sheet:
     """The 1:1 alignment template: the top view of the open frame, the
     temple tips and ear points in ±2 mm targets, the frame before forming
     dotted under it, and the tip-bend profile; a ruler to check the print's
@@ -1455,8 +1539,8 @@ def compose_sheet2(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSett
     dotted frame stands wider than the formed one and is cut at the border."""
     from shapely.geometry import LineString, box
 
-    plan = _plan_view(asm, m, settings, with_dims=False, targets=True)
-    side = _side_view(asm, m, settings, with_dims=False)
+    plan = _plan_view(asm, m, settings, with_dims=False, targets=True, drawn=drawn)
+    side = _side_view(asm, m, settings, with_dims=False, drawn=drawn)
     ghost, splays = _preform_ghost(asm, settings) if settings.template_preform else ([], {})
     pb, sb = plan.bbox(), side.bbox()
     # the temples stand longer before they are bent: the dotted frame's
@@ -1542,13 +1626,18 @@ def compose_sheet2(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSett
 
 def compose_sheets(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSettings,
                    *, job_name: str = "", material: str = "", issue_date: str = "") -> list:
-    """Every sheet of the blueprint, in order."""
+    """Every sheet of the blueprint, in order.
+
+    One store (`drawn`) for the whole blueprint: what the solid shows of
+    itself from each view's direction is worked out once, whatever scales
+    and orientations the sheets try (`_draw_solid`, `_silhouette`)."""
     set_lettering(settings.text_width_em, settings.dim_text)
+    drawn: dict = {}
     fields = {
         "owner": settings.owner,
         "author": settings.author,
         "title": settings.design_name or job_name or "Frame",
-        "document_type": settings.document_type,
+        "document_type": _document_type(asm, settings),
         "id_number": settings.id_number,
         "issue_date": settings.issue_date or issue_date,
         "revision": settings.revision,
@@ -1559,12 +1648,12 @@ def compose_sheets(asm: DraftAssembly, m: DraftMeasures, settings: BlueprintSett
     if landscape is None:
         best = None
         for land in (False, True):
-            s = compose_sheet1(asm, m, settings, fields, land)
+            s = compose_sheet1(asm, m, settings, fields, land, drawn)
             if best is None or s.scale > best.scale + 1e-9:
                 best = s
         sheets = [best]
     else:
-        sheets = [compose_sheet1(asm, m, settings, fields, landscape)]
+        sheets = [compose_sheet1(asm, m, settings, fields, landscape, drawn)]
     if settings.sheet_template:
-        sheets.append(compose_sheet2(asm, m, settings, fields))
+        sheets.append(compose_sheet2(asm, m, settings, fields, drawn))
     return sheets

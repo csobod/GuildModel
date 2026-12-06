@@ -215,3 +215,60 @@ def test_a_round_trip_through_the_panel_changes_nothing(panel):
     before = CastleParams()
     panel.set_castle_params(before)
     assert panel.castle_params() == before
+
+
+def test_a_tab_switch_back_to_the_front_does_not_probe_the_groove_again(panel, demo_partition,
+                                                                         monkeypatch):
+    """The efficiency hunt of 2026-12-05, C7: `set_zones` dropped the groove
+    ceiling whatever came in, so every switch back to the front probed the
+    groove again, 84 to 104 ms of a 150 to 164 ms switch. The ceiling is
+    kept per partition; a new drawing's partition is probed once."""
+    import copy
+
+    from guildmodel.core.project import limits
+    calls = []
+    real = limits.max_groove_depth
+
+    def counted(part, **kw):
+        calls.append(part)
+        return real(part, **kw)
+    monkeypatch.setattr(limits, "max_groove_depth", counted)
+    panel.groove_enable.setChecked(True)
+    panel.set_zones(demo_partition)
+    first = panel._groove_depth_ceiling()
+    assert first is not None and len(calls) == 1
+    for _ in range(3):                       # a temple's tab, then the front again
+        panel.set_zones(None)
+        assert panel._groove_depth_ceiling() is None
+        panel.set_zones(demo_partition)
+        assert panel._groove_depth_ceiling() == first
+    assert len(calls) == 1
+    other = copy.deepcopy(demo_partition)    # another drawing's partition
+    panel.set_zones(other)
+    panel._groove_depth_ceiling()
+    assert len(calls) == 2 and calls[-1] is other
+
+
+def test_a_stock_handle_reports_while_it_is_dragged_and_settles_once(panel):
+    """C13 of the 2026-12-05 hunt: the Stock tab's handles looked dead until
+    release. They report while held (`stock_sliding`, which moves the ghost
+    and nothing else), and the settled value arrives once on `stock_changed`."""
+    live, settled = [], []
+    panel.stock_sliding.connect(lambda: live.append(panel.blank_length.value()))
+    panel.stock_changed.connect(lambda: settled.append(panel.blank_length.value()))
+    s = panel.blank_length.slider
+    s.sliderPressed.emit()
+    start = s.value()
+    for step in (10, 20, 30):
+        s.setValue(start + step)
+    s.sliderReleased.emit()
+    assert len(live) == 3 and live == sorted(live) and live[0] > 0
+    assert settled == [live[-1]]
+    # every Stock handle, not just the one tried
+    for sb in (panel.blank_width, panel.blank_thickness, panel.pad_length,
+               panel.pad_width, panel.pad_thickness):
+        before = len(live)
+        sb.slider.sliderPressed.emit()
+        sb.slider.setValue(sb.slider.value() - 1)
+        sb.slider.sliderReleased.emit()
+        assert len(live) == before + 1, sb

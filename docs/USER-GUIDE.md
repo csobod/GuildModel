@@ -254,8 +254,20 @@ back, a filigree with pinched holes), a shell no cap can close is rebuilt
 as a relief over its back plane, and overlapping shells become one. The log
 names what the repair did. It then finds the flat back, seats it on the
 surface, and scales a mesh wider than 15 mm down to 15 mm; set **Size** to
-what you want. A mesh over 250,000 triangles is offered a simplification,
-and the tolerance is recorded with it.
+what you want. A large file is read under a progress dialog, with Cancel,
+and the window answers meanwhile.
+
+A mesh with no flat face, a free-form piece, is seated on the side of its
+bounding box across its thinnest axis, and the log says so; **Flip** turns
+it over, and Spin and a drag place it from there.
+
+A dense mesh, one of more than 50,000 triangles, is offered a
+simplification to **0.01 mm at the size it is placed at** when that at least
+halves its triangles; the question states both counts. Every change to the
+mesh is then quicker, and nothing a cutter leaves shows the difference. The
+tolerance follows **Size**: enlarge the mesh and it is made again, finer,
+from the file, which the project keeps whole. Answer *No* to place every
+triangle of the file.
 
 Each row has a name, the face it sits on (the back, the front or the rim),
 the operation, **Flip**, **Size** (the longest side, in mm) and **Scale**
@@ -275,10 +287,15 @@ for the twin across the center line.
   back buried by Sink.
 
 **Move on the part** draws the mesh translucent in the 3D view and lets you
-drag it: it slides over the surface under the cursor, its back seated to
-the surface there, on the back, the front or the rim as the surface says;
-the model rebuilds when you let go, and Spin, Size and Sink stay as you set
-them. A press beside the mesh turns the camera as always. **Re-snap** reads
+drag it: it slides over the face **Snap to** names, its back seated to the
+surface under the cursor; the model rebuilds when you let go, and Spin,
+Size and Sink stay as you set them. The mesh keeps to its face from either
+side: a mesh on the front can be dragged from the usual view of the back,
+where the cursor's line of sight is followed through the part, and the
+walls of a lens opening it passes over are not landed on. It is easiest to
+see from its own side. To move a mesh to another face, change **Snap to**. The button stays on from one drag to the next, until you untick it or
+change part, and the part stays on screen while it rebuilds. A press beside
+the mesh turns the camera as always. **Re-snap** reads
 the part again under the mesh. An emboss lifted clear of the part leaves
 the model in two pieces, and the log says so; a deboss that touches nothing
 cuts nothing, and the log names the gap.
@@ -653,6 +670,29 @@ pocket puts it. A panel opens under the view:
   the drop keeps that heading, so the tips sit closer together than the
   hinges; the readout gives the tip spread. The trade bends 10 to 20°; the
   drawing cannot say it, so 15° is assumed until you set it.
+- **Marriage** — *Trim the endpieces to the temples* shows the frame as it is
+  finished by hand. Marriage is the bench step after forming and assembly:
+  with the temple hung, the endpiece is filed until its outer end, its top
+  and its bottom run into the temple's without a step. The cut follows the
+  temple, not the blank, so no program makes it; the parts are cut as drawn,
+  and the view and the blueprint show the result. Each temple's outer face
+  and its top and bottom edges are carried forward through the endpiece.
+  Where the endpiece stands proud of one of them at the joint by no more than
+  **Trim up to** (3 mm as shipped), that edge is brought flush and faired
+  back into the outline where the outline leaves the temple's line. Where it
+  stands prouder, the step is taken as the design's (a brow line carried past
+  a lower temple) and that edge is left as drawn; raise the limit to marry
+  it. The readout says what each plane takes per side, for example
+  `R: outer 1.7, top left, 3.4 proud, bottom 0.6 mm`: the end loses 1.7 mm
+  at its proudest, the top is left with its 3.4 mm step, the bottom loses
+  0.6 mm. *temple proud* marks a step only the temple can be filed to close.
+  Where the top or the bottom is left, the end is filed over the temple's
+  height only, so a cat-eye's horn keeps its corner. A top or bottom trim
+  that would move a lens aperture, or leave less than 1 mm of rim between
+  the aperture and the filed edge, is left as drawn, and the readout says
+  `top left, reaches the lens`.
+  With Marriage on, the blueprint's views, its front width and its notes are
+  the married frame's, and the title block says *after forming and marriage*.
 - **The checks** — the pantoscopic angle and the splay left against right
   (within 1°), the four-point touch, the tips on a common plane, no X-ing,
   and each folded temple crossing the center line and clearing the back of
@@ -906,6 +946,15 @@ assignment is made. Flat tools for the terraces, the ball for Features.
 duplicate, edit, import and export — and shows a live cross-section preview.
 Every tool selector in the app draws from it. GuildModel warns you when a cut
 is deeper than a tool's flute length.
+
+A tool has a **Name**, which labels it in that library, and an **Id**, which
+is what every tool list on the Cut tab shows and what a project stores. A
+tool you add takes its Id from the Name as you type it (*Long 2 mm flat*
+becomes `long_2_mm_flat`); type in the Id field to give it another. Ids are
+lower case, digits and underscores. A tool already in your library can be
+given a new Id at any time: the open project follows, and a project saved
+under the old Id still finds the tool when it is opened. A shipped tool keeps
+its Id, and an Id in use is refused.
 
 ## 5. Generate and verify
 

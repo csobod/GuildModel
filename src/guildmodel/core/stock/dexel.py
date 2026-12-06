@@ -348,6 +348,20 @@ class DexelStock:
         return [(float(self.z_top[k, row, col]), float(self.z_bot[k, row, col]))
                 for k in range(n)]
 
+    def _z_range(self) -> tuple[float, float]:
+        """The lowest bottom and the highest top of any interval, mm."""
+        live = np.arange(self.k)[:, None, None] < self.count[None, :, :]
+        if not live.any():
+            return 0.0, 0.0
+        return float(np.nanmin(self.z_bot[live])), float(np.nanmax(self.z_top[live]))
+
+    def volume_cells(self, pitch: float) -> int:
+        """How many voxels `to_volume` would make at `pitch`, without making
+        them: a caller with a ceiling asks first."""
+        lo, hi = self._z_range()
+        nz = max(1, int(np.ceil((hi - lo) / pitch)) + 1)
+        return nz * int(np.prod(self.shape))
+
     def to_volume(self, pitch: float, z0: float | None = None, z1: float | None = None
                   ) -> tuple[np.ndarray, tuple[float, float, float]]:
         """Occupancy on a voxel lattice ``(nz, rows, cols)`` for a surface
@@ -357,8 +371,7 @@ class DexelStock:
         live = np.arange(self.k)[:, None, None] < self.count[None, :, :]
         tops = np.where(live, self.z_top, -np.inf)
         bots = np.where(live, self.z_bot, np.inf)
-        lo = float(np.nanmin(bots[live])) if live.any() else 0.0
-        hi = float(np.nanmax(tops[live])) if live.any() else 0.0
+        lo, hi = self._z_range()
         z0 = lo if z0 is None else z0
         z1 = hi if z1 is None else z1
         nz = max(1, int(np.ceil((z1 - z0) / pitch)) + 1)
